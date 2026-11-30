@@ -93,6 +93,8 @@ copy_headers() {
   cp "$llama_cpp"/src/*.h "$headers/"
   cp "$llama_cpp"/ggml/include/*.h "$headers/"
   cp "$llama_cpp"/ggml/src/*.h "$headers/"
+  # mtmd's public API: rn-video.h exposes its video decoder types.
+  cp "$llama_cpp"/tools/mtmd/mtmd.h "$llama_cpp"/tools/mtmd/mtmd-helper.h "$headers/"
 
   mkdir -p "$headers/jinja"
   cp "$llama_cpp"/common/jinja/*.h "$headers/jinja/"
