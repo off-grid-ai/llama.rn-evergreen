@@ -1,6 +1,7 @@
 name: Nightly
 
-# Sync the vendored llama.cpp to its newest bNNNNN release, build the Android
+# Merge upstream llama.rn (mybigday/llama.rn main), sync the vendored llama.cpp
+# to its newest bNNNNN release with our patches, build the Android
 # libraries, the iOS xcframework and the Android engine packs, test, and
 # publish @ogai/llama.rn as a GitHub Release. A broken step leaves the sync
 # branch pushed and opens (or updates) a PR that names the step.
@@ -50,6 +51,7 @@ jobs:
     outputs:
       head_sha: ${{ steps.push.outputs.head_sha }}
       has_changes: ${{ steps.push.outputs.has_changes }}
+      merge_result: ${{ steps.merge.outcome }}
       sync_result: ${{ steps.sync.outcome }}
       previous_tag: ${{ steps.info.outputs.previous_tag }}
       current_tag: ${{ steps.info.outputs.current_tag }}
@@ -86,6 +88,11 @@ jobs:
           fi
         env:
           GH_TOKEN: ${{ github.token }}
+
+      - name: Merge upstream llama.rn
+        id: merge
+        continue-on-error: true
+        run: ./scripts/merge-upstream-llama-rn.sh
 
       - name: Sync llama.cpp
         id: sync
@@ -146,8 +153,8 @@ jobs:
           echo "previous_tag=$(git show origin/main:vendor/VERSIONS | sed -n 's/^LLAMA_CPP_REF=//p')" >> "$GITHUB_OUTPUT"
           echo "current_tag=$(sed -n 's/^LLAMA_CPP_REF=//p' vendor/VERSIONS)" >> "$GITHUB_OUTPUT"
 
-      - name: Fail if the sync failed
-        if: steps.sync.outcome == 'failure'
+      - name: Fail if the merge or sync failed
+        if: steps.merge.outcome == 'failure' || steps.sync.outcome == 'failure'
         run: exit 1
 
   build-android:
@@ -701,6 +708,7 @@ jobs:
             esac
           }
           BROKEN=()
+          [[ "$MERGE_RESULT" == "success" ]] || BROKEN+=("upstream llama.rn merge")
           [[ "$SYNC_RESULT" == "success" ]] || BROKEN+=("vendor sync")
           [[ "$ANDROID_RESULT" == "success" ]] || BROKEN+=("Android libraries")
           [[ "$IOS_RESULT" == "success" ]] || BROKEN+=("iOS xcframework")
@@ -712,6 +720,7 @@ jobs:
 
           BODY="Nightly sync of llama.cpp \`$PREVIOUS_TAG\` → \`$CURRENT_TAG\` (package \`$VERSION\`) stopped at: **$FIRST**.
 
+          $(check "$MERGE_RESULT" "Upstream llama.rn merge (scripts/merge-upstream-llama-rn.sh)")
           $(check "$SYNC_RESULT" "Vendor sync (scripts/update-llama-cpp.sh)")
           $(check "$ANDROID_RESULT" "Android libraries")
           $(check "$IOS_RESULT" "iOS xcframework")
@@ -743,6 +752,7 @@ jobs:
           PREVIOUS_TAG: ${{ needs.sync.outputs.previous_tag }}
           CURRENT_TAG: ${{ needs.sync.outputs.current_tag }}
           VERSION: ${{ needs.sync.outputs.version }}
+          MERGE_RESULT: ${{ needs.sync.outputs.merge_result }}
           SYNC_RESULT: ${{ needs.sync.outputs.sync_result }}
           ANDROID_RESULT: ${{ needs.build-android.result }}
           IOS_RESULT: ${{ needs.build-ios.outputs.ios_result }}
