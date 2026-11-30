@@ -807,7 +807,9 @@ common_chat_params llama_rn_context::getFormattedChatWithJinja(
     }
     inputs.parallel_tool_calls = parallel_tool_calls;
     if (!tool_choice.empty()) {
-        inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(tool_choice);
+        // "auto" / "none" / "required", or an OpenAI object ({"type":"function",...}).
+        const auto choice = tool_choice.front() == '{' ? common_json::parse(tool_choice) : common_json(tool_choice);
+        inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(choice, inputs.tools);
     }
     if (!json_schema.empty()) {
         inputs.json_schema = json_schema;
