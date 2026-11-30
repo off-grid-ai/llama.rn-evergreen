@@ -184,6 +184,7 @@ function(build_rnllama_library target_name arch cpu_flags)
                 ${RNLLAMA_GGML_HEXAGON_DIR}/htp-kparams.cpp
                 ${RNLLAMA_GGML_HEXAGON_DIR}/htp-opnode.cpp
                 ${RNLLAMA_GGML_HEXAGON_DIR}/htp-fusion.cpp
+                ${RNLLAMA_GGML_HEXAGON_DIR}/htp-lower.cpp
                 ${RNLLAMA_GGML_HEXAGON_DIR}/htp-drv.cpp
                 ${RNLLAMA_GGML_HEXAGON_DIR}/htp-repack.cpp
             )
