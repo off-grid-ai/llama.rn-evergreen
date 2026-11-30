@@ -30,7 +30,9 @@ permissions:
   id-token: write # npm provenance
 
 env:
-  SYNC_BRANCH: auto/sync-llama.cpp
+  # A run dispatched from another branch syncs and builds that branch and stops
+  # before publish and report: a dry run of a fix that never touches main.
+  SYNC_BRANCH: ${{ github.ref == 'refs/heads/main' && 'auto/sync-llama.cpp' || github.ref_name }}
   # Engine packs carry the JNI wrapper, which links React Native: build them
   # against the app's exact React Native version and NDK.
   ENGINE_PACK_REACT_NATIVE: '0.83.1'
@@ -70,7 +72,11 @@ jobs:
           # While a failed sync's PR is open, stack on its branch so fixes pushed
           # there survive. Otherwise start over from main.
           OPEN_PR=$(gh pr list --head "$SYNC_BRANCH" --base main --state open --json number --jq '.[0].number // empty')
-          if [[ -n "$OPEN_PR" ]] && git rev-parse --verify --quiet "origin/$SYNC_BRANCH" >/dev/null; then
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "Dispatched from $SYNC_BRANCH, continuing on it"
+            git checkout -B "$SYNC_BRANCH" "origin/$SYNC_BRANCH"
+            echo "force=false" >> "$GITHUB_OUTPUT"
+          elif [[ -n "$OPEN_PR" ]] && git rev-parse --verify --quiet "origin/$SYNC_BRANCH" >/dev/null; then
             echo "PR #$OPEN_PR is open, continuing on origin/$SYNC_BRANCH"
             git checkout -B "$SYNC_BRANCH" "origin/$SYNC_BRANCH"
             echo "force=false" >> "$GITHUB_OUTPUT"
@@ -559,6 +565,7 @@ jobs:
 
   publish:
     needs: [sync, build-android, build-ios, engine-packs]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout sync branch
@@ -675,12 +682,14 @@ jobs:
   # A failed step leaves the sync branch pushed; the PR names what broke.
   report:
     needs: [sync, build-android, build-ios, engine-packs, publish]
-    if: always() && needs.sync.outputs.has_changes == 'true' && needs.publish.result != 'success'
+    if: always() && github.ref == 'refs/heads/main' && needs.sync.outputs.has_changes == 'true' && needs.publish.result != 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Opening a PR needs ENGINE_BOT_TOKEN (as in desktop's update-engines.yml), or the
+      # repo setting "Allow GitHub Actions to create and approve pull requests".
       - name: Open or update the PR
         run: |
           check() {
@@ -729,7 +738,7 @@ jobs:
             gh pr create --head "$SYNC_BRANCH" --base main --title "$TITLE" --body "$BODY"
           fi
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.ENGINE_BOT_TOKEN || github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PREVIOUS_TAG: ${{ needs.sync.outputs.previous_tag }}
           CURRENT_TAG: ${{ needs.sync.outputs.current_tag }}
