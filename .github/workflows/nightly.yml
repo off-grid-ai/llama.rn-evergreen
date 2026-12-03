@@ -1,6 +1,7 @@
 name: Nightly
 
-# Sync the vendored llama.cpp to its newest bNNNNN release, build the Android
+# Merge upstream llama.rn (mybigday/llama.rn main), sync the vendored llama.cpp
+# to its newest bNNNNN release with our patches, build the Android
 # libraries, the iOS xcframework and the Android engine packs, test, and
 # publish @ogai/llama.rn as a GitHub Release. A broken step leaves the sync
 # branch pushed and opens (or updates) a PR that names the step.
@@ -27,10 +28,13 @@ concurrency:
 permissions:
   contents: write
   pull-requests: write
+  issues: write # report a broken nightly when PRs are not allowed
   id-token: write # npm provenance
 
 env:
-  SYNC_BRANCH: auto/sync-llama.cpp
+  # A run dispatched from another branch syncs and builds that branch and stops
+  # before publish and report: a dry run of a fix that never touches main.
+  SYNC_BRANCH: ${{ github.ref == 'refs/heads/main' && 'auto/sync-llama.cpp' || github.ref_name }}
   # Engine packs carry the JNI wrapper, which links React Native: build them
   # against the app's exact React Native version and NDK.
   ENGINE_PACK_REACT_NATIVE: '0.83.1'
@@ -48,6 +52,7 @@ jobs:
     outputs:
       head_sha: ${{ steps.push.outputs.head_sha }}
       has_changes: ${{ steps.push.outputs.has_changes }}
+      merge_result: ${{ steps.merge.outcome }}
       sync_result: ${{ steps.sync.outcome }}
       previous_tag: ${{ steps.info.outputs.previous_tag }}
       current_tag: ${{ steps.info.outputs.current_tag }}
@@ -70,7 +75,11 @@ jobs:
           # While a failed sync's PR is open, stack on its branch so fixes pushed
           # there survive. Otherwise start over from main.
           OPEN_PR=$(gh pr list --head "$SYNC_BRANCH" --base main --state open --json number --jq '.[0].number // empty')
-          if [[ -n "$OPEN_PR" ]] && git rev-parse --verify --quiet "origin/$SYNC_BRANCH" >/dev/null; then
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "Dispatched from $SYNC_BRANCH, continuing on it"
+            git checkout -B "$SYNC_BRANCH" "origin/$SYNC_BRANCH"
+            echo "force=false" >> "$GITHUB_OUTPUT"
+          elif [[ -n "$OPEN_PR" ]] && git rev-parse --verify --quiet "origin/$SYNC_BRANCH" >/dev/null; then
             echo "PR #$OPEN_PR is open, continuing on origin/$SYNC_BRANCH"
             git checkout -B "$SYNC_BRANCH" "origin/$SYNC_BRANCH"
             echo "force=false" >> "$GITHUB_OUTPUT"
@@ -80,6 +89,11 @@ jobs:
           fi
         env:
           GH_TOKEN: ${{ github.token }}
+
+      - name: Merge upstream llama.rn
+        id: merge
+        continue-on-error: true
+        run: ./scripts/merge-upstream-llama-rn.sh
 
       - name: Sync llama.cpp
         id: sync
@@ -140,6 +154,9 @@ jobs:
           echo "previous_tag=$(git show origin/main:vendor/VERSIONS | sed -n 's/^LLAMA_CPP_REF=//p')" >> "$GITHUB_OUTPUT"
           echo "current_tag=$(sed -n 's/^LLAMA_CPP_REF=//p' vendor/VERSIONS)" >> "$GITHUB_OUTPUT"
 
+      # An upstream llama.rn conflict aborts only the merge (the tree is left as it
+      # was), so the llama.cpp sync still builds and publishes; the report job
+      # flags the merge for a hand fix. A broken vendor sync stops the run.
       - name: Fail if the sync failed
         if: steps.sync.outcome == 'failure'
         run: exit 1
@@ -193,6 +210,8 @@ jobs:
 
       - name: Setup ccache
         uses: ./.github/actions/setup-ccache
+        with:
+          key: nightly-android
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -369,6 +388,8 @@ jobs:
 
       - name: Setup ccache
         uses: ./.github/actions/setup-ccache
+        with:
+          key: nightly-engine-packs
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -476,6 +497,8 @@ jobs:
       - name: Setup ccache
         if: env.OGA_READ_TOKEN != ''
         uses: ./.github/actions/setup-ccache
+        with:
+          key: nightly-ogam-android
 
       - name: Cache Gradle
         if: env.OGA_READ_TOKEN != ''
@@ -559,6 +582,7 @@ jobs:
 
   publish:
     needs: [sync, build-android, build-ios, engine-packs]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout sync branch
@@ -675,12 +699,21 @@ jobs:
   # A failed step leaves the sync branch pushed; the PR names what broke.
   report:
     needs: [sync, build-android, build-ios, engine-packs, publish]
-    if: always() && needs.sync.outputs.has_changes == 'true' && needs.publish.result != 'success'
+    # Report a broken build, a broken sync, or an upstream merge that needs a hand fix
+    # (that last one even when llama.cpp itself published fine).
+    if: >-
+      always() && github.ref == 'refs/heads/main' && (
+        needs.sync.result == 'failure' ||
+        needs.sync.outputs.merge_result == 'failure' ||
+        (needs.sync.outputs.has_changes == 'true' && needs.publish.result != 'success')
+      )
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Opening a PR needs ENGINE_BOT_TOKEN (as in desktop's update-engines.yml), or the
+      # repo setting "Allow GitHub Actions to create and approve pull requests".
       - name: Open or update the PR
         run: |
           check() {
@@ -692,6 +725,7 @@ jobs:
             esac
           }
           BROKEN=()
+          [[ "$MERGE_RESULT" == "success" ]] || BROKEN+=("upstream llama.rn merge")
           [[ "$SYNC_RESULT" == "success" ]] || BROKEN+=("vendor sync")
           [[ "$ANDROID_RESULT" == "success" ]] || BROKEN+=("Android libraries")
           [[ "$IOS_RESULT" == "success" ]] || BROKEN+=("iOS xcframework")
@@ -703,6 +737,7 @@ jobs:
 
           BODY="Nightly sync of llama.cpp \`$PREVIOUS_TAG\` → \`$CURRENT_TAG\` (package \`$VERSION\`) stopped at: **$FIRST**.
 
+          $(check "$MERGE_RESULT" "Upstream llama.rn merge (scripts/merge-upstream-llama-rn.sh)")
           $(check "$SYNC_RESULT" "Vendor sync (scripts/update-llama-cpp.sh)")
           $(check "$ANDROID_RESULT" "Android libraries")
           $(check "$IOS_RESULT" "iOS xcframework")
@@ -716,7 +751,7 @@ jobs:
           Push fixes to \`$SYNC_BRANCH\`; the next nightly builds on top of it while this PR is open. If the fix is not Off Grid specific, upstream it to mybigday/llama.rn."
 
           git fetch -q origin main "$SYNC_BRANCH"
-          if [[ "$(git rev-list --count origin/main..origin/$SYNC_BRANCH)" -eq 0 ]]; then
+          if [[ "$MERGE_RESULT" == "success" && "$(git rev-list --count origin/main..origin/$SYNC_BRANCH)" -eq 0 ]]; then
             echo "$SYNC_BRANCH is already on main; nothing to open a PR for"
             exit 0
           fi
@@ -724,16 +759,32 @@ jobs:
           TITLE="nightly: llama.cpp $CURRENT_TAG broken at $FIRST"
           EXISTING=$(gh pr list --head "$SYNC_BRANCH" --base main --state open --json number --jq '.[0].number // empty')
           if [[ -n "$EXISTING" ]]; then
-            gh pr edit "$EXISTING" --title "$TITLE" --body "$BODY"
+            gh pr edit "$EXISTING" --title "$TITLE" --body "$BODY" && exit 0
           else
-            gh pr create --head "$SYNC_BRANCH" --base main --title "$TITLE" --body "$BODY"
+            gh pr create --head "$SYNC_BRANCH" --base main --title "$TITLE" --body "$BODY" && exit 0
           fi
+          # GITHUB_TOKEN may not open PRs here; an issue always works, so a broken
+          # nightly is never silent. One open issue, refreshed each night.
+          echo "Could not open the PR; reporting on an issue instead"
+          gh label create nightly-broken --color B60205 --description "Nightly llama.rn sync needs a hand fix" 2>/dev/null || true
+          ISSUE=$(gh issue list --label nightly-broken --state open --json number --jq '.[0].number // empty')
+          BODY="$BODY
+
+          Open a PR from \`$SYNC_BRANCH\` to main to fix it."
+          if [[ -n "$ISSUE" ]]; then
+            gh issue edit "$ISSUE" --title "$TITLE" --body "$BODY"
+            gh issue comment "$ISSUE" --body "Still broken on $(date -u +%F): $FIRST. $RUN_URL"
+          else
+            gh issue create --title "$TITLE" --body "$BODY" --label nightly-broken
+          fi
+          exit 1
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.ENGINE_BOT_TOKEN || github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PREVIOUS_TAG: ${{ needs.sync.outputs.previous_tag }}
           CURRENT_TAG: ${{ needs.sync.outputs.current_tag }}
           VERSION: ${{ needs.sync.outputs.version }}
+          MERGE_RESULT: ${{ needs.sync.outputs.merge_result }}
           SYNC_RESULT: ${{ needs.sync.outputs.sync_result }}
           ANDROID_RESULT: ${{ needs.build-android.result }}
           IOS_RESULT: ${{ needs.build-ios.outputs.ios_result }}

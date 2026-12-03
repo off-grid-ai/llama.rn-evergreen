@@ -64,6 +64,8 @@ jobs:
 
       - name: Setup
         uses: ./.github/actions/setup
+        with:
+          bootstrap: metal
 
       - name: Cache ccache
         uses: actions/cache@v4
@@ -117,6 +119,8 @@ jobs:
 
       - name: Setup
         uses: ./.github/actions/setup
+        with:
+          bootstrap: hexagon-sdk
 
       # Newer runner JDKs print a restricted-method warning that AGP's prefab
       # step reports as an error; React Native builds on JDK 17.
@@ -142,6 +146,8 @@ jobs:
 
       - name: Setup ccache
         uses: ./.github/actions/setup-ccache
+        with:
+          key: android-libs
 
       - name: Build libraries
         run: |

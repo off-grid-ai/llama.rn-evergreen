@@ -81,6 +81,10 @@ set_source_files_properties(${_metal_asm} PROPERTIES LANGUAGE ASM)
 file(GLOB RNLLAMA_GGML_BLAS_SOURCES CONFIGURE_DEPENDS ${_ggml}/ggml-blas/*.cpp)
 set(RNLLAMA_GGML_OPENCL_DIR  "${_ggml}/ggml-opencl")
 set(RNLLAMA_GGML_HEXAGON_DIR "${_ggml}/ggml-hexagon")
+# Host side of the Hexagon backend (the DSP side under htp/ is built by
+# scripts/build-hexagon-htp.sh). Globbed so a file upstream adds is not left
+# out of the link.
+file(GLOB RNLLAMA_GGML_HEXAGON_SOURCES CONFIGURE_DEPENDS ${_ggml}/ggml-hexagon/*.cpp)
 
 # --- llama, common, mtmd ------------------------------------------------------
 # vendor/llama.cpp also carries what upstream's CMake project needs for
@@ -138,6 +142,18 @@ set(RNLLAMA_RN_SOURCES
     ${RNLLAMA_CPP_DIR}/rn-slot-manager.cpp
     ${RNLLAMA_CPP_DIR}/rn-tts.cpp
 )
+# Video decoding for mtmd goes through the platform (see cpp/rn-video.h):
+# AVFoundation on Apple, built as Objective-C++ by the C++ compiler; MediaCodec
+# on Android. Callers link RNLLAMA_VIDEO_LIBS.
+if(APPLE)
+    list(APPEND RNLLAMA_RN_SOURCES ${RNLLAMA_ROOT_DIR}/ios/rnllama/rn-video.mm)
+    set(RNLLAMA_VIDEO_LIBS "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo")
+elseif(ANDROID)
+    list(APPEND RNLLAMA_RN_SOURCES ${RNLLAMA_ROOT_DIR}/android/src/main/rnllama/rn-video.cpp)
+    set(RNLLAMA_VIDEO_LIBS mediandk)
+else()
+    set(RNLLAMA_VIDEO_LIBS "")
+endif()
 
 # Everything a CPU-only build of the library needs.
 set(RNLLAMA_CORE_SOURCES

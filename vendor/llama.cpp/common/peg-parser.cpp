@@ -2308,6 +2308,7 @@ static common_json serialize_parser_variant(const common_peg_parser_variant & va
         } else if constexpr (std::is_same_v<T, common_peg_string_parser>) {
             return json{{"type", "string"}, {"delimiter", std::string(1, p.delimiter)}};
         } else if constexpr (std::is_same_v<T, common_peg_until_parser>) {
+            // the matcher is derived from the branches, from_json() builds it again
             json branches = json::array();
             for (const auto & branch : p.branches) {
                 branches.push_back({{"delimiter", branch.delimiter}, {"rest", branch.rest}});
@@ -2348,7 +2349,8 @@ static common_json serialize_parser_variant(const common_peg_parser_variant & va
         } else if constexpr (std::is_same_v<T, common_peg_gbnf_parser>) {
             return json{{"type", "gbnf"}, {"child", p.child}, {"grammar", p.grammar}};
         } else {
-            static_assert(sizeof(T) == 0, "serialize_parser_variant: a parser type has no JSON form");
+            // a parser type upstream adds must be given a JSON form here and in deserialize_parser_variant()
+            static_assert(is_always_false_v<T>);
         }
     }, variant);
 }
@@ -2471,10 +2473,11 @@ static common_peg_parser_variant deserialize_parser_variant(const common_json & 
         return common_peg_string_parser{delimiter[0]};
     }
     if (type == "until") {
-        if (!j.contains("branches") || !j["branches"].is_array() || j["branches"].empty()) {
-            throw std::runtime_error("until parser missing or invalid 'branches' field");
+        if (!j.contains("branches") || !j["branches"].is_array() ||
+            !j.contains("include") || !j.contains("optional") || !j.contains("content")) {
+            throw std::runtime_error("until parser missing required fields");
         }
-        // the matcher is rebuilt by from_json once every parser it refers to is loaded
+        // the matcher is left empty here: from_json() builds it once every parser is loaded
         common_peg_until_parser parser;
         for (const auto & branch_json : j["branches"]) {
             if (!branch_json.contains("delimiter") || !branch_json.contains("rest")) {
@@ -2485,9 +2488,9 @@ static common_peg_parser_variant deserialize_parser_variant(const common_json & 
                 branch_json["rest"].get<common_peg_parser_id>()
             });
         }
-        parser.include  = j.value("include", false);
-        parser.optional = j.value("optional", false);
-        parser.content  = j.value("content", COMMON_PEG_INVALID_PARSER_ID);
+        parser.include = j["include"].get<bool>();
+        parser.optional = j["optional"].get<bool>();
+        parser.content = j["content"].get<common_peg_parser_id>();
         return parser;
     }
     if (type == "schema") {
@@ -2501,17 +2504,17 @@ static common_peg_parser_variant deserialize_parser_variant(const common_json & 
         return parser;
     }
     if (type == "rule") {
-        if (!j.contains("name") || !j.contains("child") || !j.contains("trigger")) {
+        if (!j.contains("name") || !j.contains("child") || !j.contains("trigger") ||
+            !j.contains("start") || !j.contains("rest")) {
             throw std::runtime_error("rule parser missing required fields");
         }
-        common_peg_rule_parser parser{
+        return common_peg_rule_parser{
             j["name"].get<std::string>(),
             j["child"].get<common_peg_parser_id>(),
-            j["trigger"].get<bool>()
+            j["trigger"].get<bool>(),
+            j["start"].get<common_peg_parser_id>(),
+            j["rest"].get<common_peg_parser_id>()
         };
-        parser.start = j.value("start", COMMON_PEG_INVALID_PARSER_ID);
-        parser.rest  = j.value("rest", COMMON_PEG_INVALID_PARSER_ID);
-        return parser;
     }
     if (type == "ref") {
         if (!j.contains("name") || !j["name"].is_string()) {
@@ -2569,6 +2572,21 @@ common_peg_arena common_peg_arena::from_json(const common_json & j) {
         arena.parsers_.push_back(deserialize_parser_variant(parser_json));
     }
 
+    arena.rules_ = j["rules"].get<std::unordered_map<std::string, common_peg_parser_id>>();
+
+    for (const auto & [name, id] : arena.rules_) {
+        if (id >= arena.parsers_.size()) {
+            throw std::runtime_error("Rule '" + name + "' references invalid parser ID: " + std::to_string(id));
+        }
+    }
+
+    arena.root_ = j["root"].get<common_peg_parser_id>();
+    if (arena.root_ != COMMON_PEG_INVALID_PARSER_ID && arena.root_ >= arena.parsers_.size()) {
+        throw std::runtime_error("Root references invalid parser ID: " + std::to_string(arena.root_));
+    }
+
+    // a delimiter may be any parser of the arena, so the matchers wait until all of them are loaded;
+    // check the ids first, build_until_matcher() indexes the arena with them
     auto check_id = [&](common_peg_parser_id id, bool allow_invalid) {
         if (id == COMMON_PEG_INVALID_PARSER_ID && allow_invalid) {
             return;
@@ -2586,19 +2604,6 @@ common_peg_arena common_peg_arena::from_json(const common_json & j) {
             check_id(until->content, true);
             until->matcher = build_until_matcher(arena, until->branches, until->include);
         }
-    }
-
-    arena.rules_ = j["rules"].get<std::unordered_map<std::string, common_peg_parser_id>>();
-
-    for (const auto & [name, id] : arena.rules_) {
-        if (id >= arena.parsers_.size()) {
-            throw std::runtime_error("Rule '" + name + "' references invalid parser ID: " + std::to_string(id));
-        }
-    }
-
-    arena.root_ = j["root"].get<common_peg_parser_id>();
-    if (arena.root_ != COMMON_PEG_INVALID_PARSER_ID && arena.root_ >= arena.parsers_.size()) {
-        throw std::runtime_error("Root references invalid parser ID: " + std::to_string(arena.root_));
     }
 
     return arena;

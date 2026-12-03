@@ -57,6 +57,15 @@ export type RNLlamaMessagePart = {
     data?: string
     url?: string
   }
+  /**
+   * A video file (path, `file://` URL or base64 `data:video/` URL), decoded by
+   * the platform (AVFoundation on iOS, MediaCodec on Android). The model sees
+   * its frames, sampled as the model expects, or at 4 fps for a model without
+   * video support of its own.
+   */
+  video_url?: {
+    url?: string
+  }
 }
 
 export type RNLlamaOAICompatibleMessage = {
@@ -474,6 +483,7 @@ export class LlamaContext {
           if (typeof jinjaResult.chat_format === 'number')
             nativeParams.chat_format = jinjaResult.chat_format
           if (jinjaResult.grammar) nativeParams.grammar = jinjaResult.grammar
+          nativeParams.grammar_from_chat_template = !!jinjaResult.grammar
           if (typeof jinjaResult.grammar_lazy === 'boolean')
             nativeParams.grammar_lazy = jinjaResult.grammar_lazy
           if (jinjaResult.grammar_triggers)
@@ -804,6 +814,15 @@ export class LlamaContext {
               type: 'text',
               text: RNLLAMA_MTMD_DEFAULT_MEDIA_MARKER,
             }
+          } else if (part.type === 'video_url') {
+            const url = part.video_url?.url
+            // A marker with no path is paired with the next file.
+            if (!url) throw new Error('video_url url is required')
+            mediaPaths.push(url.replace(/^file:\/\//, ''))
+            return {
+              type: 'text',
+              text: RNLLAMA_MTMD_DEFAULT_MEDIA_MARKER,
+            }
           } else if (part.type === 'input_audio') {
             const { input_audio: audio } = part
             if (!audio) throw new Error('input_audio is required')
@@ -931,6 +950,7 @@ export class LlamaContext {
         if (typeof jinjaResult.chat_format === 'number')
           nativeParams.chat_format = jinjaResult.chat_format
         if (jinjaResult.grammar) nativeParams.grammar = jinjaResult.grammar
+        nativeParams.grammar_from_chat_template = !!jinjaResult.grammar
         if (typeof jinjaResult.grammar_lazy === 'boolean')
           nativeParams.grammar_lazy = jinjaResult.grammar_lazy
         if (jinjaResult.grammar_triggers)

@@ -233,6 +233,11 @@ export type NativeCompletionParams = {
    */
   grammar_lazy?: boolean
   /**
+   * Set when `grammar` comes from getFormattedChat, which starts at
+   * `generation_prompt`. Default: false
+   */
+  grammar_from_chat_template?: boolean
+  /**
    * Enable thinking if jinja is enabled. Default: true
    */
   enable_thinking?: boolean
@@ -270,6 +275,10 @@ export type NativeCompletionParams = {
   }>
   preserved_tokens?: Array<string>
   chat_format?: number
+  /**
+   * Default: 'none'. Falls back to 'auto' when a response format or required
+   * tool call grammar cannot accept the chat template's prompt otherwise.
+   */
   reasoning_format?: 'none' | 'auto' | 'deepseek'
   /**
    * Path to an image file to process before generating text.
@@ -690,8 +699,8 @@ export type DecisionRequest<Q extends DecisionQuestions = DecisionQuestions> = {
    * The content to evaluate. A state made of chat messages (an array of
    * messages, or an object with a `messages` array) may carry `image_url`
    * and `input_audio` parts, they are taken as media and removed from the state.
-   * `video_url` parts are not supported yet (`lfm3-d1` and `lfm3-d1-omni`
-   * reject them).
+   * `lfm3-d1` and `lfm3-d1-omni` also take `video_url` parts, and see the
+   * frames of the video without its soundtrack.
    * For a `system_one` model the state may also be a list of content parts
    * (`{ type: 'text', text }`, `{ type: 'image_url', image_url: { url } }`):
    * the text is joined and each image stays where it is.
@@ -867,6 +876,7 @@ export type JinjaFormattedChatResult = FormattedChatResult & {
   chat_format?: number
   grammar?: string
   grammar_lazy?: boolean
+  grammar_from_chat_template?: boolean
   grammar_triggers?: Array<{
     type: number
     value: string

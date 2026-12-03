@@ -1,5 +1,9 @@
 TTS backbones carried for codec.cpp (its patches/*-llamacpp.patch): Barbet
 (BlueMagpie-TTS) and CosyVoice (CosyVoice-300M / BreezyVoice speech LM).
+
+Where upstream keeps appending to a list (the `case` groups, the pre-type
+enum), our entry goes at the head of it: an entry at the tail collides with
+every upstream addition and the patch stops applying.
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -253,6 +253,10 @@
@@ -13,7 +17,7 @@ TTS backbones carried for codec.cpp (its patches/*-llamacpp.patch): Barbet
          case LLM_ARCH_METIS16:
              return new llama_model_metis16(params);
          case LLM_ARCH_EXAONE:
-@@ -2812,7 +2816,8 @@
+@@ -2748,7 +2752,8 @@
                  arch == LLM_ARCH_CLOVER_MOE ||
                  arch == LLM_ARCH_ZONOS3 ||
                  arch == LLM_ARCH_NEMOTRON_H ||
@@ -23,23 +27,23 @@ TTS backbones carried for codec.cpp (its patches/*-llamacpp.patch): Barbet
              LLAMA_LOG_INFO("%s: ssm_d_conv            = %u\n",     __func__, hparams.ssm_d_conv);
              LLAMA_LOG_INFO("%s: ssm_d_inner           = %u\n",     __func__, hparams.ssm_d_inner);
              LLAMA_LOG_INFO("%s: ssm_d_state           = %u\n",     __func__, hparams.ssm_d_state);
-@@ -3833,6 +3838,7 @@
-         case LLM_ARCH_INKLING2:
-         case LLM_ARCH_INKLING2_LOOP:
-         case LLM_ARCH_KOKORO:
+@@ -3777,6 +3782,7 @@
+     switch (model->arch) {
+         // these models do not use RoPE
+         case LLM_ARCH_CLIP:
 +        case LLM_ARCH_COSYVOICE:   // relative positions are applied inside its attention
-             return LLAMA_ROPE_TYPE_NONE;
+         case LLM_ARCH_GPT2:
+         case LLM_ARCH_GPTJ:
+         case LLM_ARCH_MPT:
+@@ -3872,6 +3878,7 @@
  
-         // use what we call a normal RoPE, operating on pairs of consecutive head values
-@@ -3980,6 +3986,7 @@
-         case LLM_ARCH_BEAM:
-         case LLM_ARCH_KOLIBRI1:
-         case LLM_ARCH_DOMYN_EDGE:
+         // the pairs of head values are offset by n_rot/2
+         case LLM_ARCH_FALCON:
 +        case LLM_ARCH_BARBET:
-             return LLAMA_ROPE_TYPE_NEOX;
- 
-         case LLM_ARCH_DFLASH:
-@@ -4052,6 +4059,12 @@
+         case LLM_ARCH_FALCON_H1:
+         case LLM_ARCH_GROK:
+         case LLM_ARCH_DBRX:
+@@ -4029,6 +4036,12 @@
          case LLAMA_MODEL_META_KEY_SAMPLING_MIROSTAT:        return "general.sampling.mirostat";
          case LLAMA_MODEL_META_KEY_SAMPLING_MIROSTAT_TAU:    return "general.sampling.mirostat_tau";
          case LLAMA_MODEL_META_KEY_SAMPLING_MIROSTAT_ETA:    return "general.sampling.mirostat_eta";

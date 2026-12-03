@@ -1,6 +1,6 @@
 #include "rn-decision.h"
 
-#include "llama-ext.h" // staging API: llama_decision_order
+#include "llama-ext.h" // staging API: llama_pool_span_type, llama_get_embeddings_pool_span
 #include "rn-mtmd.hpp" // base64_decode
 
 #include <algorithm>
@@ -193,8 +193,6 @@ bool llama_rn_decision_profile_for(common_decision_type type, llama_rn_decision_
             if (type == COMMON_DECISION_TYPE_LFM3_D1_OMNI) {
                 p.audio_input      = true;
                 p.spoken_questions = true; // a spoken question, its instructions are an input_audio part
-            } else {
-                p.forbids_spoken   = true;
             }
             return true;
         default:
@@ -838,8 +836,8 @@ std::vector<llama_rn_decision_question> llama_rn_decision_context::parse_questio
         if (profile.strict_payload && (!decision_is_payload(instructions) || instructions == "")) {
             throw err("\"instructions\" must be non-empty text, an object or an array");
         }
-        if (profile.forbids_spoken && decision_is_spoken(instructions)) {
-            throw err("spoken instructions need a model with audio input");
+        if (!profile.spoken_questions && decision_is_spoken(instructions)) {
+            throw err("spoken instructions are only supported by lfm3-d1-omni with audio input");
         }
 
         llama_rn_decision_question question;
@@ -970,19 +968,17 @@ static bool decision_take_media(const json & part, std::vector<std::string> & im
     if (!part.is_object() || !part.contains("type")) {
         return false;
     }
-    if (part.at("type") == "image_url" && part.contains("image_url")) {
-        const json & image_url = part.at("image_url");
-        decision_add_image(image_url.is_object() && image_url.contains("url") ? image_url.at("url") : image_url, images);
+    // lfm3-d1 sees the frames of a video part; the file is told apart from an image when it is loaded
+    const char * url_key = part.at("type") == "image_url" ? "image_url"
+                         : allow_video && part.at("type") == "video_url" ? "video_url" : nullptr;
+    if (url_key != nullptr && part.contains(url_key)) {
+        const json & url = part.at(url_key);
+        decision_add_image(url.is_object() && url.contains("url") ? url.at("url") : url, images);
         return true;
     }
     if (part.at("type") == "input_audio" && part.contains("input_audio")) {
         decision_add_audio(part.at("input_audio"), images);
         return true;
-    }
-    // lfm3-d1 sees the frames of a video part, but mtmd decodes video only with MTMD_VIDEO (an ffmpeg
-    // subprocess), which no llama.rn build enables
-    if (allow_video && part.at("type") == "video_url" && part.contains("video_url")) {
-        throw std::invalid_argument("\"video_url\" is not supported: llama.rn cannot decode video yet");
     }
     return false;
 }
@@ -1826,13 +1822,29 @@ std::vector<llama_rn_decision_prompt> llama_rn_decision_context::fill_prompts(co
     mtmd::bitmaps bitmaps;
     std::vector<mtmd_helper_video *> videos; // the frames of a video need its context while they are tokenized
     decision_load_bitmaps(mctx, request.images, bitmaps, profile.video_input, &videos);
-    const std::vector<const mtmd_bitmap *> bitmaps_c_ptr = bitmaps.c_ptr();
+    std::vector<const mtmd_bitmap *> bitmaps_c_ptr = bitmaps.c_ptr();
+
+    // the frames of a video are read once, when a prompt is tokenized: load it again for the next prompt
+    bool media_used = false;
+    auto next_media = [&]() {
+        if (media_used && !videos.empty()) {
+            for (mtmd_helper_video * video : videos) {
+                mtmd_helper_video_free(video);
+            }
+            videos.clear();
+            bitmaps.entries.clear();
+            decision_load_bitmaps(mctx, request.images, bitmaps, profile.video_input, &videos);
+            bitmaps_c_ptr = bitmaps.c_ptr();
+        }
+        media_used = true;
+    };
 
     std::vector<llama_rn_decision_prompt> prompts;
     try {
         if (is_joint() && profile.joint_per_question) {
             // each question has its own prompt, with the spans that the head reads (vllm-decision2)
             for (size_t i = 0; i < request.questions.size(); i++) {
+                next_media();
                 prompts.push_back(fill_prompt_joint(request, mctx, bitmaps_c_ptr, i));
             }
         } else if (is_joint()) {
@@ -1840,6 +1852,7 @@ std::vector<llama_rn_decision_prompt> llama_rn_decision_context::fill_prompts(co
         } else {
             for (size_t i = 0; i < request.questions.size(); i++) {
                 for (size_t variant = 0; variant < n_variants(request.questions[i]); variant++) {
+                    next_media();
                     prompts.push_back(fill_prompt(request, i, variant, mctx, bitmaps_c_ptr));
                 }
             }
@@ -1862,7 +1875,8 @@ std::vector<llama_rn_decision_prompt> llama_rn_decision_context::fill_prompts(co
 }
 
 // images: file paths or data URLs, the same as the media_paths of a completion. Loaded once per
-// request: a prompt per question tokenizes the same images again, from these
+// request: a prompt per question tokenizes the same images again, from these; a request with a
+// video is loaded again for each prompt, see fill_prompts()
 // (mtmd::bitmaps cannot be returned: its destructor leaves it without a move constructor)
 // allow_video: a video is kept as its frames, without its soundtrack (lfm3-d1); its contexts are
 // appended to videos, which the caller keeps alive until the bitmaps are tokenized, then frees
@@ -1882,7 +1896,8 @@ static void decision_load_bitmaps(
     };
     try {
         for (const auto & image : images) {
-            mtmd_helper_init_opt opt = mtmd_helper_init_opt_default();
+            // without a video decoder a video is rejected before it is opened
+            mtmd_helper_init_opt opt = allow_video ? rnllama::media_init_opt() : mtmd_helper_init_opt_default();
             opt.video_params.no_soundtrack = allow_video; // the d1 reference sees the frames of a video, not its soundtrack
             mtmd_helper_bitmap_wrapper out{};
             if (string_starts_with(image, "data:")) {
@@ -2295,29 +2310,35 @@ llama_rn_decision_prompt llama_rn_decision_context::fill_prompt_joint(
     size_t i_question = 0;
     for (; i_piece < pieces.size(); i_piece++) {
         std::string piece = pieces[i_piece];
-        int32_t order = LLAMA_DECISION_ORDER_NONE;
+        int32_t type = LLAMA_POOL_SPAN_TYPE_DEFAULT;
         if (string_starts_with(piece, DECISION_QUESTION)) {
             piece = piece.substr(DECISION_QUESTION.size());
             if (i_question >= n_q) {
                 throw invalid;
             }
             switch (questions[first_q + i_question++].type) {
-                case LLAMA_RN_DECISION_QUESTION_NOUL:   order = LLAMA_DECISION_ORDER_QUESTION_NOUL;   break;
-                case LLAMA_RN_DECISION_QUESTION_CHOICE: order = LLAMA_DECISION_ORDER_QUESTION_CHOICE; break;
-                case LLAMA_RN_DECISION_QUESTION_SCORE:  order = LLAMA_DECISION_ORDER_QUESTION_SCORE;  break;
+                case LLAMA_RN_DECISION_QUESTION_NOUL:   type = LLAMA_POOL_SPAN_TYPE_DECISION_QUESTION_NOUL;   break;
+                case LLAMA_RN_DECISION_QUESTION_CHOICE: type = LLAMA_POOL_SPAN_TYPE_DECISION_QUESTION_CHOICE; break;
+                case LLAMA_RN_DECISION_QUESTION_SCORE:  type = LLAMA_POOL_SPAN_TYPE_DECISION_QUESTION_SCORE;  break;
             }
         } else if (string_starts_with(piece, DECISION_OPTION)) {
             piece = piece.substr(DECISION_OPTION.size());
-            order = LLAMA_DECISION_ORDER_OPTION;
+            type = LLAMA_POOL_SPAN_TYPE_DECISION_OPTION;
             prompt.n_scores++;
         }
 
         const std::vector<llama_token> piece_tokens = common_tokenize(vocab, piece, false, true);
-        if (order != LLAMA_DECISION_ORDER_NONE && piece_tokens.empty()) {
+        if (type != LLAMA_POOL_SPAN_TYPE_DEFAULT && piece_tokens.empty()) {
             throw std::invalid_argument("the instructions and the options of a question must not be empty");
         }
         prompt.tokens.insert(prompt.tokens.end(), piece_tokens.begin(), piece_tokens.end());
-        prompt.order.resize(prompt.tokens.size(), order);
+        // each question and each option is one span
+        int32_t span = 0;
+        if (type != LLAMA_POOL_SPAN_TYPE_DEFAULT) {
+            prompt.span_types.push_back(type);
+            span = (int32_t) prompt.span_types.size();
+        }
+        prompt.span.resize(prompt.tokens.size(), span);
     }
 
     size_t n_options = 0;
@@ -2597,43 +2618,41 @@ static std::vector<float> decision_read_labels(const float * logits, const llama
     return out;
 }
 
-// Evaluate a prompt with media in one batch from the start of the sequence, the media as embeddings
-// next to the text (llama-server: add_prompt_mixed). A model without memory, or with non-causal
-// attention, must see the whole prompt at once. Every entry is an output, batch index = prompt position.
-static void decision_eval_mixed(
+// the chunks of a prompt's pieces, in order
+static std::vector<const mtmd_input_chunk *> decision_flatten(const std::vector<std::shared_ptr<mtmd_input_chunks>> & pieces) {
+    std::vector<const mtmd_input_chunk *> out;
+    for (const auto & piece : pieces) {
+        for (size_t i = 0; i < mtmd_input_chunks_size(piece.get()); i++) {
+            out.push_back(mtmd_input_chunks_get(piece.get(), i));
+        }
+    }
+    return out;
+}
+
+// Add chunks to a batch from position n_past, the media as embeddings next to the text
+// (llama-server: add_prompt_mixed). The batch only points at the embeddings, embds keeps them
+// until it is decoded.
+static void decision_add_chunks_mixed(
         mtmd_context * mctx,
         llama_context * ctx,
         llama_seq_id seq_id,
-        const llama_rn_decision_prompt & prompt) {
-    GGML_ASSERT(mctx != nullptr && prompt.media);
-    const size_t n_total = prompt.n_tokens();
-    if (n_total > (size_t) llama_n_batch(ctx)) {
-        throw std::runtime_error(string_format(
-            "the decision prompt does not fit in one batch (%zu tokens, n_batch = %u)", n_total, llama_n_batch(ctx)));
-    }
-
-    llama_memory_t mem = llama_get_memory(ctx);
-    if (mem != nullptr) {
-        llama_memory_seq_rm(mem, seq_id, -1, -1);
-    }
-
+        const std::vector<const mtmd_input_chunk *> & chunks,
+        bool output,
+        common_batch & batch,
+        std::vector<std::vector<float>> & embds,
+        llama_pos & n_past) {
     const int32_t n_embd   = llama_model_n_embd_inp(llama_get_model(ctx));
     const bool    is_mrope = mtmd_decode_use_mrope(mctx);
-    const mtmd_input_chunks * chunks = prompt.media.get();
 
-    // the batch only points at the embeddings, they are kept until it is decoded
-    std::vector<std::vector<float>> embds;
     mtmd::batch_ptr mbatch;
-    common_batch batch(ctx);
-    llama_pos n_past = 0;
-    for (size_t i = 0; i < mtmd_input_chunks_size(chunks); i++) {
-        const mtmd_input_chunk * chunk = mtmd_input_chunks_get(chunks, i);
+    for (size_t i = 0; i < chunks.size(); i++) {
+        const mtmd_input_chunk * chunk = chunks[i];
         const size_t n_tokens = mtmd_input_chunk_get_n_tokens(chunk);
         if (mtmd_input_chunk_get_type(chunk) == MTMD_INPUT_CHUNK_TYPE_TEXT) {
             size_t n_text = 0;
             const llama_token * tokens = mtmd_input_chunk_get_tokens_text(chunk, &n_text);
             for (size_t j = 0; j < n_text; j++) {
-                batch.add(tokens[j], n_past++, seq_id, true);
+                batch.add(tokens[j], n_past++, seq_id, output);
             }
             continue;
         }
@@ -2643,8 +2662,8 @@ static void decision_eval_mixed(
         if (out == nullptr) {
             mbatch.reset(mtmd_batch_init(mctx));
             GGML_ASSERT(mtmd_batch_add_chunk(mbatch.get(), chunk) == 0);
-            for (size_t k = i + 1; k < mtmd_input_chunks_size(chunks); k++) {
-                const mtmd_input_chunk * next = mtmd_input_chunks_get(chunks, k);
+            for (size_t k = i + 1; k < chunks.size(); k++) {
+                const mtmd_input_chunk * next = chunks[k];
                 if (mtmd_input_chunk_get_type(next) != MTMD_INPUT_CHUNK_TYPE_TEXT && mtmd_batch_add_chunk(mbatch.get(), next) != 0) {
                     break; // the batch is full, or the chunk cannot go with the others
                 }
@@ -2670,16 +2689,43 @@ static void decision_eval_mixed(
                 pos[2] = rel.x;
                 pos[3] = rel.z;
             }
-            batch.add_embd({ embd + j * n_embd, 1, (size_t) n_embd }, pos, seq_id, true);
+            batch.add_embd({ embd + j * n_embd, 1, (size_t) n_embd }, pos, seq_id, output);
         }
         n_past += mtmd_input_chunk_get_n_pos(chunk);
     }
+}
 
-    // the decision order covers the text after the media, the media have none
+// Evaluate a prompt with media in one batch from the start of the sequence, the media as embeddings
+// next to the text (llama-server: add_prompt_mixed). A model without memory, or with non-causal
+// attention, must see the whole prompt at once. Every entry is an output, batch index = prompt position.
+static void decision_eval_mixed(
+        mtmd_context * mctx,
+        llama_context * ctx,
+        llama_seq_id seq_id,
+        const llama_rn_decision_prompt & prompt) {
+    GGML_ASSERT(mctx != nullptr && prompt.media);
+    const size_t n_total = prompt.n_tokens();
+    if (n_total > (size_t) llama_n_batch(ctx)) {
+        throw std::runtime_error(string_format(
+            "the decision prompt does not fit in one batch (%zu tokens, n_batch = %u)", n_total, llama_n_batch(ctx)));
+    }
+
+    llama_memory_t mem = llama_get_memory(ctx);
+    if (mem != nullptr) {
+        llama_memory_seq_rm(mem, seq_id, -1, -1);
+    }
+
+    std::vector<std::vector<float>> embds;
+    common_batch batch(ctx);
+    llama_pos n_past = 0;
+    decision_add_chunks_mixed(mctx, ctx, seq_id, decision_flatten({prompt.media}), true, batch, embds, n_past);
+
+    // the pool spans cover the text after the media, the media have none
     for (size_t j = 0; j < prompt.tokens.size(); j++) {
         const int32_t idx = batch.add(prompt.tokens[j], n_past++, seq_id, true);
-        if (!prompt.order.empty()) {
-            batch.tokens[idx].decision_order = prompt.order[j];
+        if (!prompt.span.empty() && prompt.span[j] != 0) {
+            batch.tokens[idx].span      = prompt.span[j];
+            batch.tokens[idx].span_type = prompt.span_types[prompt.span[j] - 1];
         }
     }
     GGML_ASSERT((size_t) batch.size() == n_total);
@@ -2691,17 +2737,6 @@ static void decision_eval_mixed(
         }
         throw std::runtime_error(string_format("failed to evaluate the decision prompt (error %d)", ret));
     }
-}
-
-// the chunks of a prompt's pieces, in order
-static std::vector<const mtmd_input_chunk *> decision_flatten(const std::vector<std::shared_ptr<mtmd_input_chunks>> & pieces) {
-    std::vector<const mtmd_input_chunk *> out;
-    for (const auto & piece : pieces) {
-        for (size_t i = 0; i < mtmd_input_chunks_size(piece.get()); i++) {
-            out.push_back(mtmd_input_chunks_get(piece.get(), i));
-        }
-    }
-    return out;
 }
 
 // Evaluate a prompt with images from the start of the sequence, the way llama-server does
@@ -2775,6 +2810,47 @@ static void decision_eval_chunks(
             throw std::runtime_error("failed to decode the images of the decision prompt");
         }
         n_past = new_n_past;
+    }
+}
+
+// Same prompt as decision_eval_chunks(), in one batch from the start of the sequence: a context
+// without memory, or with non-causal attention, must see the whole prompt at once (llama-server:
+// add_prompt_mixed). Only the last token of the prompt has an output.
+static void decision_eval_chunks_mixed(
+        mtmd_context * mctx,
+        llama_context * ctx,
+        llama_seq_id seq_id,
+        const std::vector<const mtmd_input_chunk *> & chunks) {
+    size_t n_total = 0;
+    for (const mtmd_input_chunk * chunk : chunks) {
+        n_total += mtmd_input_chunk_get_n_tokens(chunk);
+    }
+    if (n_total > (size_t) llama_n_batch(ctx)) {
+        throw std::runtime_error(string_format(
+            "the decision prompt does not fit in one batch (%zu tokens, n_batch = %u)", n_total, llama_n_batch(ctx)));
+    }
+    if (chunks.empty() || mtmd_input_chunk_get_type(chunks.back()) != MTMD_INPUT_CHUNK_TYPE_TEXT || mtmd_input_chunk_get_n_tokens(chunks.back()) == 0) {
+        throw std::runtime_error("a decision prompt must end with text");
+    }
+
+    llama_memory_t mem = llama_get_memory(ctx);
+    if (mem != nullptr) {
+        llama_memory_seq_rm(mem, seq_id, -1, -1);
+    }
+
+    std::vector<std::vector<float>> embds;
+    common_batch batch(ctx);
+    llama_pos n_past = 0;
+    decision_add_chunks_mixed(mctx, ctx, seq_id, chunks, false, batch, embds, n_past);
+    GGML_ASSERT((size_t) batch.size() == n_total);
+    batch.set_output(batch.size() - 1, true);
+
+    const int32_t ret = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+    if (ret != 0) {
+        if (mem != nullptr) {
+            llama_memory_seq_rm(mem, seq_id, -1, -1);
+        }
+        throw std::runtime_error(string_format("failed to evaluate the decision prompt (error %d)", ret));
     }
 }
 
@@ -2932,14 +3008,22 @@ std::vector<float> llama_rn_decision_eval(
         size_t    first_token = 0;
         llama_pos n_past      = 0;
         const std::vector<const mtmd_input_chunk *> chunks = decision_flatten(prompt.chunks);
-        if (mem != nullptr && !cache.chunks.empty() && !prompt.no_prefix_cache) {
+        if (mem == nullptr || !llama_get_causal_attn(ctx)) {
+            // nothing is kept between batches, or a batch does not attend to what follows it
+            cache.clear();
+            decision_eval_chunks_mixed(mctx, ctx, seq_id, chunks);
+            const float * logits = llama_get_logits_ith(ctx, -1);
+            if (logits == nullptr) {
+                throw std::runtime_error("failed to get logits");
+            }
+            return decision_read_labels(logits, prompt, prompt.labels.size());
+        }
+        if (!cache.chunks.empty() && !prompt.no_prefix_cache) {
             decision_common_prefix(decision_flatten(cache.chunks), chunks, first_chunk, first_token, n_past);
         }
         // a recurrent state cannot be rolled back, start over
-        if (mem == nullptr || !llama_memory_seq_rm(mem, seq_id, n_past, -1)) {
-            if (mem != nullptr) {
-                llama_memory_seq_rm(mem, seq_id, -1, -1);
-            }
+        if (!llama_memory_seq_rm(mem, seq_id, n_past, -1)) {
+            llama_memory_seq_rm(mem, seq_id, -1, -1);
             first_chunk = 0;
             first_token = 0;
             n_past      = 0;
@@ -2948,9 +3032,7 @@ std::vector<float> llama_rn_decision_eval(
         try {
             decision_eval_chunks(mctx, ctx, seq_id, chunks, n_past, true, first_chunk, first_token);
         } catch (...) {
-            if (mem != nullptr) {
-                llama_memory_seq_rm(mem, seq_id, -1, -1);
-            }
+            llama_memory_seq_rm(mem, seq_id, -1, -1);
             throw;
         }
         cache.chunks = prompt.chunks;
@@ -3021,8 +3103,9 @@ std::vector<float> llama_rn_decision_eval(
                 (prompt.slots.empty() ? j + 1 == n_tokens
                                       : std::find(prompt.slots.begin(), prompt.slots.end(), (int32_t) j) != prompt.slots.end());
             const int32_t idx = batch.add(tokens[j], j, seq_id, output);
-            if (!prompt.order.empty()) {
-                batch.tokens[idx].decision_order = prompt.order[j];
+            if (!prompt.span.empty() && prompt.span[j] != 0) {
+                batch.tokens[idx].span      = prompt.span[j];
+                batch.tokens[idx].span_type = prompt.span_types[prompt.span[j] - 1];
             }
         }
         const int32_t ret = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
@@ -3089,9 +3172,16 @@ static std::vector<float> decision_read_outputs(
         return embd;
     };
 
-    // joint head: the scores are the first rows
-    for (int32_t i = 0; i < prompt.n_scores; i++) {
-        scores.push_back(get_embd(i_last + i)[0]);
+    // joint head: one score per option span
+    for (size_t i = 0; i < prompt.span_types.size(); i++) {
+        if (prompt.span_types[i] != LLAMA_POOL_SPAN_TYPE_DECISION_OPTION) {
+            continue;
+        }
+        const float * embd = llama_get_embeddings_pool_span(ctx, (int32_t) i + 1);
+        if (embd == nullptr) {
+            throw std::runtime_error("failed to get the score of an option, the question and its options must fit in one batch");
+        }
+        scores.push_back(embd[0]);
     }
 
     const int32_t n_embd_out = llama_model_n_embd_out(llama_get_model(ctx));
