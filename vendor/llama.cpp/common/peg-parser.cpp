@@ -2585,9 +2585,23 @@ common_peg_arena common_peg_arena::from_json(const common_json & j) {
         throw std::runtime_error("Root references invalid parser ID: " + std::to_string(arena.root_));
     }
 
-    // a delimiter may be any parser of the arena, so the matchers wait until all of them are loaded
+    // a delimiter may be any parser of the arena, so the matchers wait until all of them are loaded;
+    // check the ids first, build_until_matcher() indexes the arena with them
+    auto check_id = [&](common_peg_parser_id id, bool allow_invalid) {
+        if (id == COMMON_PEG_INVALID_PARSER_ID && allow_invalid) {
+            return;
+        }
+        if (id >= arena.parsers_.size()) {
+            throw std::runtime_error("Parser references invalid parser ID: " + std::to_string(id));
+        }
+    };
     for (auto & parser : arena.parsers_) {
         if (auto * until = std::get_if<common_peg_until_parser>(&parser)) {
+            for (const auto & branch : until->branches) {
+                check_id(branch.delimiter, false);
+                check_id(branch.rest, true);
+            }
+            check_id(until->content, true);
             until->matcher = build_until_matcher(arena, until->branches, until->include);
         }
     }
