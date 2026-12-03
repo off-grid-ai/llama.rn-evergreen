@@ -102,23 +102,11 @@ copy_headers() {
   mkdir -p "$headers/nlohmann"
   cp "$llama_cpp"/vendor/nlohmann/*.hpp "$headers/nlohmann/"
 
-  # common/ headers the glue needs, at the root (included without a path prefix),
-  # plus every common/ header they include in turn: upstream adds new ones
-  # (b12675: trie.h from peg-parser.h), and a missing one only fails in the app.
-  local h inc
-  local -a pending=(chat.h common.h sampling.h speculative.h json.h json-schema-to-grammar.h json-schema.h peg-parser.h)
-  while ((${#pending[@]})); do
-    h="${pending[0]}"
-    pending=("${pending[@]:1}")
-    [[ "$copied_common" == *" $h "* ]] && continue
-    cp "$llama_cpp/common/$h" "$headers/"
-    copied_common+="$h "
-    while read -r inc; do
-      if [[ -f "$llama_cpp/common/$inc" && "$inc" != */* && "$copied_common" != *" $inc "* ]]; then
-        pending+=("$inc")
-      fi
-    done < <(sed -n 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*"\([^"]*\)".*/\1/p' "$llama_cpp/common/$h")
-  done
+  # common/ headers at the root (the glue includes them without a path prefix).
+  # All of them, so a header upstream starts including is never missing, and
+  # last: where a name exists twice (unicode.h) common/ wins over src/, as it
+  # does in the include order of cmake/rnllama-sources.cmake.
+  cp "$llama_cpp"/common/*.h "$headers/"
 
   # Every quoted include in a shipped header must resolve inside Headers/.
   local f missing=""

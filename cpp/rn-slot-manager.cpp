@@ -734,7 +734,23 @@ void llama_rn_slot_manager::process_pending_queue() {
                 slot->params = &slot->params_storage;
                 slot->post_sampling_probs = request.post_sampling_probs;
                 slot->n_min_predict = request.n_min_predict;
-                slot->ctx_sampling = common_sampler_init(parent_ctx->model, slot->params->sampling);
+                try {
+                    slot->ctx_sampling = common_sampler_init(parent_ctx->model, slot->params->sampling);
+                } catch (const std::exception & e) {
+                    // Fail this request, not the processing thread
+                    LOG_ERROR("Failed to initialize sampling for slot %d, request %d: %s",
+                              slot->id, request.request_id, e.what());
+                    slot->state = SLOT_STATE_DONE;
+                    slot->incomplete = true;
+                    slot->error_message = std::string("Failed to initialize sampling: ") + e.what();
+                    if (request.on_complete) {
+                        request.on_complete(slot);
+                    }
+                    // Not active yet: nothing else would reset it
+                    release_slot(slot);
+                    queue_requests.pop_front();
+                    continue;
+                }
 
                 // Assign state parameters
                 slot->load_state_path = request.load_state_path;
@@ -1282,8 +1298,7 @@ void llama_rn_slot_manager::sample_and_callback() {
                         }
                         token_output.request_id = slot.request_id;
 
-                        token_output.text = slot.utf8_gate.feed(token_output.text);
-                        slot.generated_text += token_output.text;
+                        token_output.text = slot.token_index.append(slot.generated_text, slot.utf8_gate, token_output.text, token_output.tok);
 
                         const int64_t t_current = ggml_time_us();
                         slot.t_token_generation = (t_current - slot.t_start_generation) / 1e6;
@@ -1400,8 +1415,7 @@ void llama_rn_slot_manager::sample_and_callback() {
                 }
 
                 std::string token_text = common_token_to_piece(parent_ctx->ctx, new_token_id);
-                token_text = slot.utf8_gate.feed(token_text);
-                slot.generated_text += token_text;
+                token_text = slot.token_index.append(slot.generated_text, slot.utf8_gate, token_text, new_token_id);
 
                 // Update token generation timing
                 const int64_t t_current = ggml_time_us();

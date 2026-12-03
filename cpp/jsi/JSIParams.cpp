@@ -353,20 +353,33 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
             cparams.chat_template = chatTemplate;
         }
 
-        bool useMmap = cparams.load_mode == LLAMA_LOAD_MODE_MMAP ||
-            cparams.load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK;
-        bool useMlock = cparams.load_mode == LLAMA_LOAD_MODE_MLOCK ||
-            cparams.load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK;
-        useMlock = getPropertyAsBool(params, "use_mlock", useMlock);
-        useMmap = getPropertyAsBool(params, "use_mmap", useMmap);
-        if (useMmap && useMlock) {
-            cparams.load_mode = LLAMA_LOAD_MODE_MMAP_MLOCK;
-        } else if (useMmap) {
-            cparams.load_mode = LLAMA_LOAD_MODE_MMAP;
-        } else if (useMlock) {
-            cparams.load_mode = LLAMA_LOAD_MODE_MLOCK;
-        } else {
-            cparams.load_mode = LLAMA_LOAD_MODE_NONE;
+        const json* mmapVal = findProperty(params, "use_mmap");
+        const json* mlockVal = findProperty(params, "use_mlock");
+        const bool hasUseMmap = mmapVal != nullptr && mmapVal->is_boolean();
+        const bool hasUseMlock = mlockVal != nullptr && mlockVal->is_boolean();
+        if (hasUseMmap || hasUseMlock) {
+            bool useMmap = cparams.load_mode == LLAMA_LOAD_MODE_AUTO ||
+                cparams.load_mode == LLAMA_LOAD_MODE_MMAP ||
+                cparams.load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK;
+            bool useMlock = cparams.load_mode == LLAMA_LOAD_MODE_MLOCK ||
+                cparams.load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK;
+            if (hasUseMmap) {
+                useMmap = mmapVal->get<bool>();
+            }
+            if (hasUseMlock) {
+                useMlock = mlockVal->get<bool>();
+            }
+            if (!hasUseMmap && !useMlock && cparams.load_mode == LLAMA_LOAD_MODE_AUTO) {
+                cparams.load_mode = LLAMA_LOAD_MODE_AUTO;
+            } else if (useMmap && useMlock) {
+                cparams.load_mode = LLAMA_LOAD_MODE_MMAP_MLOCK;
+            } else if (useMmap) {
+                cparams.load_mode = LLAMA_LOAD_MODE_MMAP;
+            } else if (useMlock) {
+                cparams.load_mode = LLAMA_LOAD_MODE_MLOCK;
+            } else {
+                cparams.load_mode = LLAMA_LOAD_MODE_NONE;
+            }
         }
         cparams.no_extra_bufts = getPropertyAsBool(params, "no_extra_bufts", cparams.no_extra_bufts);
 
@@ -499,17 +512,22 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
         sparams.reasoning_budget_end.clear();
         sparams.reasoning_budget_forced.clear();
 
+        // A chat template grammar starts at the generation prompt: TOOL_CALLS
+        // makes the sampler skip it. Other grammars describe the output alone.
         std::string grammar = getPropertyAsString(params, "grammar");
         if (!grammar.empty()) {
-            sparams.grammar = makeGrammar(COMMON_GRAMMAR_TYPE_USER, std::move(grammar));
+            const bool fromChatTemplate = getPropertyAsBool(params, "grammar_from_chat_template", false);
+            sparams.grammar = makeGrammar(
+                fromChatTemplate ? COMMON_GRAMMAR_TYPE_TOOL_CALLS : COMMON_GRAMMAR_TYPE_USER,
+                std::move(grammar));
         }
 
         std::string jsonSchema = getPropertyAsString(params, "json_schema");
         if (!jsonSchema.empty() && sparams.grammar.empty()) {
 #if defined(RNLLAMA_HAS_COMMON_JSON)
-            sparams.grammar = makeGrammar(COMMON_GRAMMAR_TYPE_OUTPUT_FORMAT, json_schema_to_grammar(common_json::parse(jsonSchema)));
+            sparams.grammar = makeGrammar(COMMON_GRAMMAR_TYPE_USER, json_schema_to_grammar(common_json::parse(jsonSchema)));
 #else
-            sparams.grammar = makeGrammar(COMMON_GRAMMAR_TYPE_OUTPUT_FORMAT, json_schema_to_grammar(nlohmann::ordered_json::parse(jsonSchema)));
+            sparams.grammar = makeGrammar(COMMON_GRAMMAR_TYPE_USER, json_schema_to_grammar(nlohmann::ordered_json::parse(jsonSchema)));
 #endif
         }
 

@@ -10,6 +10,8 @@
 #include "rn-completion.h"
 #include "rn-tts.h"
 #include "common.h"
+#include "chat.h"
+#include "sampling.h"
 
 using namespace rnllama;
 
@@ -125,6 +127,121 @@ bool test_tokenization() {
         if (result.has_media) {
             std::cout << "Unexpected media flag for text-only input" << std::endl;
             return false;
+        }
+
+        return true;
+    } catch (const std::exception& e) {
+        std::cout << "Exception: " << e.what() << std::endl;
+        return false;
+    } catch (...) {
+        std::cout << "Unknown exception" << std::endl;
+        return false;
+    }
+}
+
+// A response format grammar starts at the generation prompt: sampling has to
+// skip that prompt (TOOL_CALLS) and the parser has to read the reply back,
+// also when the template puts an empty thinking block there (Qwen3, SmolLM3).
+
+static bool sampler_accepts_reply(llama_model * model, common_grammar_type type,
+                                  const common_chat_params & chat, const std::string & reply) {
+    common_params_sampling sampling;
+    sampling.grammar.type = type;
+    sampling.grammar.grammar = chat.grammar;
+    sampling.generation_prompt = chat.generation_prompt;
+
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    common_sampler * sampler = nullptr;
+    bool accepted = true;
+    try {
+        sampler = common_sampler_init(model, sampling);
+        for (llama_token token : common_tokenize(vocab, reply, false, true)) {
+            common_sampler_accept(sampler, token, true);
+        }
+        common_sampler_accept(sampler, llama_vocab_eos(vocab), true);
+    } catch (const std::exception &) {
+        accepted = false;
+    }
+    if (sampler != nullptr) {
+        common_sampler_free(sampler);
+    }
+    return accepted;
+}
+
+bool test_response_format_grammar_follows_generation_prompt() {
+    try {
+        llama_rn_context ctx;
+
+        common_params params;
+        params.model.path = "../tiny-random-llama.gguf";
+        params.n_ctx = 512;
+        params.n_batch = 128;
+        params.cpuparams.n_threads = 1;
+        params.n_gpu_layers = 0;
+        params.no_kv_offload = true;
+
+        if (!ctx.loadModel(params)) {
+            return false;
+        }
+
+        const std::string chat_template =
+            "{%- for message in messages -%}"
+            "<|im_start|>{{ message.role }}\n"
+            "{%- if message.role == 'assistant' and message.reasoning_content -%}"
+            "<think>\n{{ message.reasoning_content }}\n</think>\n\n"
+            "{%- endif -%}"
+            "{{ message.content }}<|im_end|>\n"
+            "{%- endfor -%}"
+            "{%- if add_generation_prompt -%}"
+            "<|im_start|>assistant\n"
+            "{%- if enable_thinking is defined and enable_thinking is false -%}<think>\n\n</think>\n\n{%- endif -%}"
+            "{%- endif -%}";
+        const std::string messages = R"([{"role":"user","content":"Give me an object"}])";
+        const std::string json_schema =
+            R"({"type":"object","properties":{"a":{"type":"string"}},"required":["a"]})";
+        const std::string reply = R"({"a": "b"})";
+        const std::string thinking_reply = "<think>\nhm\n</think>\n\n" + reply;
+
+        for (const char * reasoning_format : {"none", "auto"}) {
+            for (bool enable_thinking : {false, true}) {
+                const std::string label = std::string("reasoning_format=") + reasoning_format +
+                    ", enable_thinking=" + (enable_thinking ? "true" : "false");
+
+                common_chat_params chat = ctx.getFormattedChatWithJinja(
+                    messages, chat_template, json_schema, "", false, "", enable_thinking, reasoning_format);
+                if (chat.grammar.empty() || chat.grammar_lazy || chat.generation_prompt.empty()) {
+                    std::cout << label << ": expected a non-lazy grammar and a generation prompt" << std::endl;
+                    return false;
+                }
+
+                if (!sampler_accepts_reply(ctx.model, COMMON_GRAMMAR_TYPE_TOOL_CALLS, chat, reply)) {
+                    std::cout << label << ": grammar rejects the reply" << std::endl;
+                    return false;
+                }
+                if (sampler_accepts_reply(ctx.model, COMMON_GRAMMAR_TYPE_USER, chat, reply)) {
+                    std::cout << label << ": a grammar that is not skipped takes the reply too" << std::endl;
+                    return false;
+                }
+
+                // 'none' only turns into 'auto' when the prompt has a thinking block
+                const bool expect_thinking = std::string(reasoning_format) == "auto" || !enable_thinking;
+                if (sampler_accepts_reply(ctx.model, COMMON_GRAMMAR_TYPE_TOOL_CALLS, chat, thinking_reply) !=
+                    (expect_thinking && enable_thinking)) {
+                    std::cout << label << ": unexpected handling of a thinking reply" << std::endl;
+                    return false;
+                }
+
+                llama_rn_context_completion completion(nullptr);
+                completion.current_chat_format = (int) chat.format;
+                completion.current_chat_parser = chat.parser.save();
+                completion.current_generation_prompt = chat.generation_prompt;
+                completion.generated_text = reply;
+                const completion_chat_output output = completion.parseChatOutput(false);
+                if (output.content != reply) {
+                    std::cout << label << ": content is '" << output.content << "'" << std::endl;
+                    return false;
+                }
+            }
         }
 
         return true;
@@ -712,6 +829,177 @@ bool test_bench_after_completion() {
     }
 }
 
+// Incomplete UTF-8 bytes at EOS, context_full, or repeated lead bytes past
+// n_predict must not trap doCompletion() in an infinite loop, while a valid
+// split multi-byte character at the n_predict boundary still gets extended.
+bool test_incomplete_utf8_termination() {
+    try {
+        llama_rn_context ctx;
+        if (!setup_completion_context(ctx)) return false;
+
+        const llama_vocab * vocab = llama_model_get_vocab(ctx.model);
+        const llama_token eos = llama_vocab_eos(vocab);
+        const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+
+        llama_token tok_c3 = LLAMA_TOKEN_NULL;
+        llama_token tok_a9 = LLAMA_TOKEN_NULL;
+        for (llama_token t = 0; t < n_vocab; ++t) {
+            if (llama_vocab_is_eog(vocab, t)) continue;
+            const std::string piece = common_token_to_piece(ctx.ctx, t);
+            if (piece == "\xC3") tok_c3 = t;
+            if (piece == "\xA9") tok_a9 = t;
+            if (tok_c3 != LLAMA_TOKEN_NULL && tok_a9 != LLAMA_TOKEN_NULL) break;
+        }
+        if (tok_c3 == LLAMA_TOKEN_NULL || tok_a9 == LLAMA_TOKEN_NULL) {
+            std::cout << "Could not find raw UTF-8 byte tokens in vocab" << std::endl;
+            return false;
+        }
+
+        std::vector<std::string> empty_media;
+
+        // 1) Incomplete lead byte followed immediately by EOS must stop on EOS
+        // instead of resetting has_next_token forever.
+        {
+            ctx.params.sampling.temp = 0.0f;
+            ctx.params.sampling.logit_bias.clear();
+            ctx.params.sampling.logit_bias.push_back({ eos, 1000.0f });
+            ctx.params.sampling.logit_bias.push_back({ tok_c3, 500.0f });
+            ctx.params.n_predict = 10;
+            ctx.n_min_predict = 1; // step 0 holds back EOS -> picks tok_c3; step 1 picks EOS
+
+            ctx.completion->rewind();
+            if (!ctx.completion->initSampling()) return false;
+            ctx.params.prompt = "Hello";
+            ctx.completion->loadPrompt(empty_media);
+            ctx.completion->beginCompletion();
+
+            int steps = 0;
+            while (ctx.completion->has_next_token && steps < 20) {
+                ctx.completion->doCompletion();
+                steps++;
+            }
+            ctx.completion->endCompletion();
+            ctx.n_min_predict = -1;
+
+            if (steps != 2 || !ctx.completion->stopped_eos || ctx.completion->stopped_limit ||
+                ctx.completion->generated_text != "\xEF\xBF\xBD") {
+                std::cout << "EOS case failed: steps=" << steps
+                          << " eos=" << ctx.completion->stopped_eos
+                          << " limit=" << ctx.completion->stopped_limit << std::endl;
+                return false;
+            }
+        }
+
+        // 2) Split UTF-8 character at n_predict=1 extends by 1 token to finish "é".
+        {
+            ctx.params.sampling.temp = 0.0f;
+            ctx.params.sampling.penalty_present = 100.0f;
+            ctx.params.sampling.penalty_last_n = 8;
+            ctx.params.sampling.logit_bias.clear();
+            ctx.params.sampling.logit_bias.push_back({ tok_c3, 50.0f });
+            ctx.params.sampling.logit_bias.push_back({ tok_a9, 40.0f });
+            ctx.params.sampling.logit_bias.push_back({ eos, -INFINITY });
+            ctx.params.n_predict = 1;
+
+            ctx.completion->rewind();
+            if (!ctx.completion->initSampling()) return false;
+            ctx.params.prompt = "Hello";
+            ctx.completion->loadPrompt(empty_media);
+            ctx.completion->beginCompletion();
+
+            int steps = 0;
+            while (ctx.completion->has_next_token && steps < 20) {
+                ctx.completion->doCompletion();
+                steps++;
+            }
+            ctx.completion->endCompletion();
+            ctx.params.sampling.penalty_present = 0.0f;
+
+            if (steps != 2 || !ctx.completion->stopped_limit ||
+                ctx.completion->generated_text != "\xC3\xA9") {
+                std::cout << "Extension case failed: steps=" << steps
+                          << " limit=" << ctx.completion->stopped_limit
+                          << " text_len=" << ctx.completion->generated_text.size() << std::endl;
+                return false;
+            }
+        }
+
+        // 3) Repeated lead bytes past n_predict=1 cap at 3 extra tokens (4 total).
+        {
+            ctx.params.sampling.temp = 0.0f;
+            ctx.params.sampling.logit_bias.clear();
+            ctx.params.sampling.logit_bias.push_back({ tok_c3, 1000.0f });
+            ctx.params.sampling.logit_bias.push_back({ eos, -INFINITY });
+            ctx.params.n_predict = 1;
+
+            ctx.completion->rewind();
+            if (!ctx.completion->initSampling()) return false;
+            ctx.params.prompt = "Hello";
+            ctx.completion->loadPrompt(empty_media);
+            ctx.completion->beginCompletion();
+
+            int steps = 0;
+            while (ctx.completion->has_next_token && steps < 20) {
+                ctx.completion->doCompletion();
+                steps++;
+            }
+            ctx.completion->endCompletion();
+
+            if (steps != 4 || !ctx.completion->stopped_limit) {
+                std::cout << "Cap case failed: steps=" << steps
+                          << " limit=" << ctx.completion->stopped_limit << std::endl;
+                return false;
+            }
+        }
+
+        // 4) Incomplete lead byte when hitting context_full must stop instead of spinning.
+        {
+            llama_rn_context small_ctx;
+            common_params params;
+            params.model.path = "../tiny-random-llama.gguf";
+            params.n_ctx = 16;
+            params.n_batch = 16;
+            params.cpuparams.n_threads = 1;
+            params.n_gpu_layers = 0;
+            params.no_kv_offload = true;
+            params.ctx_shift = false;
+            if (!small_ctx.loadModel(params)) return false;
+
+            small_ctx.params.sampling.temp = 0.0f;
+            small_ctx.params.sampling.logit_bias.clear();
+            small_ctx.params.sampling.logit_bias.push_back({ tok_c3, 1000.0f });
+            small_ctx.params.sampling.logit_bias.push_back({ eos, -INFINITY });
+            small_ctx.params.n_predict = 64;
+
+            small_ctx.completion->rewind();
+            if (!small_ctx.completion->initSampling()) return false;
+            small_ctx.params.prompt = "Hello";
+            small_ctx.completion->loadPrompt(empty_media);
+            small_ctx.completion->beginCompletion();
+
+            int steps = 0;
+            while (small_ctx.completion->has_next_token && steps < 64) {
+                small_ctx.completion->doCompletion();
+                steps++;
+            }
+            small_ctx.completion->endCompletion();
+
+            if (!small_ctx.completion->context_full || small_ctx.completion->stopped_limit ||
+                steps >= 64) {
+                std::cout << "context_full case failed: steps=" << steps
+                          << " context_full=" << small_ctx.completion->context_full
+                          << " limit=" << small_ctx.completion->stopped_limit << std::endl;
+                return false;
+            }
+        }
+
+        return true;
+    } catch (const std::exception& e) {
+        std::cout << "Exception: " << e.what() << std::endl;
+        return false;
+    }
+}
+
 int main() {
     std::cout << "Starting rnllama API tests..." << std::endl;
     std::cout << "Using test model: ../tiny-random-llama.gguf" << std::endl;
@@ -722,6 +1010,7 @@ int main() {
     // Run all tests
     results.run_test("Context Creation and Model Loading", test_context_creation_and_model_loading());
     results.run_test("Tokenization", test_tokenization());
+    results.run_test("Response Format Grammar Follows Generation Prompt", test_response_format_grammar_follows_generation_prompt());
     results.run_test("Completion", test_completion());
     results.run_test("Completion Generation Timing", test_completion_generation_timing());
     results.run_test("Completion Probabilities Reset Between Completions", test_completion_probabilities_reset_between_completions());
@@ -734,6 +1023,7 @@ int main() {
     results.run_test("draft-simple Rejects Hybrid", test_draft_simple_rejects_hybrid());
     results.run_test("Draft Init Failure Keeps Cache Consistent", test_draft_init_failure_keeps_cache_consistent());
     results.run_test("Bench After Completion", test_bench_after_completion());
+    results.run_test("Incomplete UTF-8 Termination", test_incomplete_utf8_termination());
 
     // Print summary
     results.print_summary();
