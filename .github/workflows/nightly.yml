@@ -28,6 +28,7 @@ concurrency:
 permissions:
   contents: write
   pull-requests: write
+  issues: write # report a broken nightly when PRs are not allowed
   id-token: write # npm provenance
 
 env:
@@ -153,8 +154,11 @@ jobs:
           echo "previous_tag=$(git show origin/main:vendor/VERSIONS | sed -n 's/^LLAMA_CPP_REF=//p')" >> "$GITHUB_OUTPUT"
           echo "current_tag=$(sed -n 's/^LLAMA_CPP_REF=//p' vendor/VERSIONS)" >> "$GITHUB_OUTPUT"
 
-      - name: Fail if the merge or sync failed
-        if: steps.merge.outcome == 'failure' || steps.sync.outcome == 'failure'
+      # An upstream llama.rn conflict aborts only the merge (the tree is left as it
+      # was), so the llama.cpp sync still builds and publishes; the report job
+      # flags the merge for a hand fix. A broken vendor sync stops the run.
+      - name: Fail if the sync failed
+        if: steps.sync.outcome == 'failure'
         run: exit 1
 
   build-android:
@@ -695,7 +699,14 @@ jobs:
   # A failed step leaves the sync branch pushed; the PR names what broke.
   report:
     needs: [sync, build-android, build-ios, engine-packs, publish]
-    if: always() && github.ref == 'refs/heads/main' && needs.sync.outputs.has_changes == 'true' && needs.publish.result != 'success'
+    # Report a broken build, a broken sync, or an upstream merge that needs a hand fix
+    # (that last one even when llama.cpp itself published fine).
+    if: >-
+      always() && github.ref == 'refs/heads/main' && (
+        needs.sync.result == 'failure' ||
+        needs.sync.outputs.merge_result == 'failure' ||
+        (needs.sync.outputs.has_changes == 'true' && needs.publish.result != 'success')
+      )
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -740,7 +751,7 @@ jobs:
           Push fixes to \`$SYNC_BRANCH\`; the next nightly builds on top of it while this PR is open. If the fix is not Off Grid specific, upstream it to mybigday/llama.rn."
 
           git fetch -q origin main "$SYNC_BRANCH"
-          if [[ "$(git rev-list --count origin/main..origin/$SYNC_BRANCH)" -eq 0 ]]; then
+          if [[ "$MERGE_RESULT" == "success" && "$(git rev-list --count origin/main..origin/$SYNC_BRANCH)" -eq 0 ]]; then
             echo "$SYNC_BRANCH is already on main; nothing to open a PR for"
             exit 0
           fi
@@ -748,10 +759,25 @@ jobs:
           TITLE="nightly: llama.cpp $CURRENT_TAG broken at $FIRST"
           EXISTING=$(gh pr list --head "$SYNC_BRANCH" --base main --state open --json number --jq '.[0].number // empty')
           if [[ -n "$EXISTING" ]]; then
-            gh pr edit "$EXISTING" --title "$TITLE" --body "$BODY"
+            gh pr edit "$EXISTING" --title "$TITLE" --body "$BODY" && exit 0
           else
-            gh pr create --head "$SYNC_BRANCH" --base main --title "$TITLE" --body "$BODY"
+            gh pr create --head "$SYNC_BRANCH" --base main --title "$TITLE" --body "$BODY" && exit 0
           fi
+          # GITHUB_TOKEN may not open PRs here; an issue always works, so a broken
+          # nightly is never silent. One open issue, refreshed each night.
+          echo "Could not open the PR; reporting on an issue instead"
+          gh label create nightly-broken --color B60205 --description "Nightly llama.rn sync needs a hand fix" 2>/dev/null || true
+          ISSUE=$(gh issue list --label nightly-broken --state open --json number --jq '.[0].number // empty')
+          BODY="$BODY
+
+          Open a PR from \`$SYNC_BRANCH\` to main to fix it."
+          if [[ -n "$ISSUE" ]]; then
+            gh issue edit "$ISSUE" --title "$TITLE" --body "$BODY"
+            gh issue comment "$ISSUE" --body "Still broken on $(date -u +%F): $FIRST. $RUN_URL"
+          else
+            gh issue create --title "$TITLE" --body "$BODY" --label nightly-broken
+          fi
+          exit 1
         env:
           GH_TOKEN: ${{ secrets.ENGINE_BOT_TOKEN || github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
