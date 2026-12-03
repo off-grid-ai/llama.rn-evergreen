@@ -11,6 +11,7 @@
 #include "tools/mtmd/mtmd-helper.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -489,6 +490,48 @@ std::string utf8_stream_gate::finish()
     return tail;
 }
 
+std::string generated_token_index::append(std::string & text, utf8_stream_gate & gate, const std::string & piece, llama_token token)
+{
+    const std::string emitted = gate.feed(piece);
+
+    // The text is cut where a stop word begins: forget the tokens past its end
+    while (!starts.empty() && starts.back().first >= text.size()) {
+        starts.pop_back();
+    }
+
+    if (token != LLAMA_TOKEN_NULL && !emitted.empty()) {
+        size_t start = emitted.size() > piece.size() ? emitted.size() - piece.size() : 0;
+        // A piece that completes a character the gate was holding starts in the
+        // middle of it: the token goes to the first byte of that character
+        while (start > 0 && (static_cast<unsigned char>(emitted[start]) & 0xC0) == 0x80) {
+            start--;
+        }
+        starts.emplace_back(text.size() + start, token);
+    }
+
+    text += emitted;
+    return emitted;
+}
+
+common_chat_input generated_token_index::chat_input(const std::string & text) const
+{
+    common_chat_input input(text);
+    for (const auto & [pos, token] : starts) {
+        if (pos < input.tokens.size()) {
+            input.tokens[pos] = token;
+        }
+    }
+    return input;
+}
+
+const common_chat_input & prompt_chat_input::get(const llama_vocab * vocab, const std::string & text)
+{
+    if (input.text != text) {
+        input = vocab ? common_chat_input_tokenize(vocab, text) : common_chat_input(text);
+    }
+    return input;
+}
+
 
 void llama_rn_context::cleanupThreadpools() {
     if (ctx != nullptr && (threadpool != nullptr || threadpool_batch != nullptr)) {
@@ -784,6 +827,34 @@ bool llama_rn_context::validateModelChatTemplate(bool use_jinja, const char *nam
     return common_chat_verify_template(tmpl, use_jinja);
 }
 
+// Whether the chat template's non-lazy grammar accepts its own generation
+// prompt, fed the way common_sampler_init() does.
+static bool grammar_accepts_generation_prompt(const llama_vocab * vocab, const common_chat_params & chat) {
+    if (vocab == nullptr || chat.grammar.empty() || chat.grammar_lazy || chat.generation_prompt.empty()) {
+        return true;
+    }
+    llama_sampler * grammar = llama_sampler_init_grammar(vocab, chat.grammar.c_str(), "root");
+    if (grammar == nullptr) {
+        return true;
+    }
+    bool accepted = true;
+    try {
+        const std::vector<llama_token> tokens = common_tokenize(vocab, chat.generation_prompt, false, true);
+        for (size_t i = 0; i < tokens.size(); i++) {
+            const std::string piece = common_token_to_piece(vocab, tokens[i], true);
+            if (i == 0 && !piece.empty() && std::isspace((unsigned char) piece[0]) &&
+                !std::isspace((unsigned char) chat.generation_prompt[0])) {
+                continue; // leading space added by the tokenizer
+            }
+            llama_sampler_accept(grammar, tokens[i]);
+        }
+    } catch (const std::exception &) {
+        accepted = false;
+    }
+    llama_sampler_free(grammar);
+    return accepted;
+}
+
 common_chat_params llama_rn_context::getFormattedChatWithJinja(
         const std::string& messages,
         const std::string& chat_template,
@@ -834,12 +905,27 @@ common_chat_params llama_rn_context::getFormattedChatWithJinja(
     inputs.force_pure_content = force_pure_content;
 
     // If chat_template is provided, create new one and use it (probably slow)
+    common_chat_templates_ptr custom_templates;
     if (!chat_template.empty()) {
-        auto tmps = common_chat_templates_init(model, chat_template);
-        return common_chat_templates_apply(tmps.get(), inputs);
-    } else {
-        return common_chat_templates_apply(templates.get(), inputs);
+        custom_templates = common_chat_templates_init(model, chat_template);
     }
+    const common_chat_templates * tmpls = custom_templates ? custom_templates.get() : templates.get();
+
+    common_chat_params chat = common_chat_templates_apply(tmpls, inputs);
+
+    // Without reasoning extraction some templates' grammars miss the thinking
+    // block the template puts in the generation prompt (e.g. Qwen3 with
+    // thinking disabled) and reject it: fall back to extracting.
+    const llama_vocab * vocab = model ? llama_model_get_vocab(model) : nullptr;
+    if (inputs.reasoning_format == COMMON_REASONING_FORMAT_NONE &&
+        !grammar_accepts_generation_prompt(vocab, chat)) {
+        inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
+        common_chat_params extracted = common_chat_templates_apply(tmpls, inputs);
+        if (grammar_accepts_generation_prompt(vocab, extracted)) {
+            return extracted;
+        }
+    }
+    return chat;
 }
 
 std::string llama_rn_context::getFormattedChat(
