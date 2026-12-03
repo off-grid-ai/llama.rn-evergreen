@@ -1023,7 +1023,6 @@ int op_dsv4_hc_post(struct htp_ops_context * octx) {
 
     const struct htp_dsv4_hc_post_kernel_params * kparams =
         (const struct htp_dsv4_hc_post_kernel_params *) octx->kernel_params;
-    const struct htp_tensor * comb = kparams->has_comb ? octx->src[3] : NULL;
 
     if (kparams->total_jobs == 0) {
         return HTP_STATUS_OK;

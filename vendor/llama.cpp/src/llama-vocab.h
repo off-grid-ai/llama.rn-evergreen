@@ -10,6 +10,8 @@
 // pre-tokenization types
 enum llama_vocab_pre_type {
     LLAMA_VOCAB_PRE_TYPE_DEFAULT           = 0,
+    // llama.rn: numbered and placed apart from upstream's entries, which grow at the tail
+    LLAMA_VOCAB_PRE_TYPE_CHATTERBOX        = 1000,
     LLAMA_VOCAB_PRE_TYPE_LLAMA3            = 1,
     LLAMA_VOCAB_PRE_TYPE_DEEPSEEK_LLM      = 2,
     LLAMA_VOCAB_PRE_TYPE_DEEPSEEK_CODER    = 3,
@@ -78,7 +80,6 @@ enum llama_vocab_pre_type {
     LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3       = 66,
     LLAMA_VOCAB_PRE_TYPE_ZONOS3            = 67,
     LLAMA_VOCAB_PRE_TYPE_RAON              = 68,
-    LLAMA_VOCAB_PRE_TYPE_CHATTERBOX        = 69,
 };
 
 // HF Metaspace pre-tokenizer prepend_scheme
