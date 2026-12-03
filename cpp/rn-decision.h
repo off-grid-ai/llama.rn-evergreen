@@ -205,18 +205,19 @@ struct llama_rn_decision_prompt {
     int32_t                  column  = 0;
     int32_t                  pointer = -1; // POINTER: prompt position of the query
 
-    std::vector<int32_t> order;    // JOINT: one llama_decision_order per token
+    std::vector<int32_t> span;       // JOINT: pool span of each token, 0 = none, k = span_types[k - 1]
+    std::vector<int32_t> span_types; // JOINT: one llama_pool_span_type per span (each question, each option)
     int32_t              n_scores = 0; // JOINT: rows the head writes; POOLED: values the pooled output holds
 
     bool no_prefix_cache = false; // the sequence is cleared before this prompt, whatever it holds
 
     bool need_embd() const {
-        return !markers.empty() || !order.empty() || pooled;
+        return !markers.empty() || !span.empty() || pooled;
     }
 
     // first prompt position that is read, -1 if only the last token is
     int32_t pos_first() const {
-        if (!order.empty() || pooled) {
+        if (!span.empty() || pooled) {
             return 0;
         }
         if (!slots.empty()) {

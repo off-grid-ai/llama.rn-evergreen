@@ -1,6 +1,6 @@
 #include "rn-decision.h"
 
-#include "llama-ext.h" // staging API: llama_decision_order
+#include "llama-ext.h" // staging API: llama_pool_span_type, llama_get_embeddings_pool_span
 #include "rn-mtmd.hpp" // base64_decode
 
 #include <algorithm>
@@ -2310,29 +2310,35 @@ llama_rn_decision_prompt llama_rn_decision_context::fill_prompt_joint(
     size_t i_question = 0;
     for (; i_piece < pieces.size(); i_piece++) {
         std::string piece = pieces[i_piece];
-        int32_t order = LLAMA_DECISION_ORDER_NONE;
+        int32_t type = LLAMA_POOL_SPAN_TYPE_DEFAULT;
         if (string_starts_with(piece, DECISION_QUESTION)) {
             piece = piece.substr(DECISION_QUESTION.size());
             if (i_question >= n_q) {
                 throw invalid;
             }
             switch (questions[first_q + i_question++].type) {
-                case LLAMA_RN_DECISION_QUESTION_NOUL:   order = LLAMA_DECISION_ORDER_QUESTION_NOUL;   break;
-                case LLAMA_RN_DECISION_QUESTION_CHOICE: order = LLAMA_DECISION_ORDER_QUESTION_CHOICE; break;
-                case LLAMA_RN_DECISION_QUESTION_SCORE:  order = LLAMA_DECISION_ORDER_QUESTION_SCORE;  break;
+                case LLAMA_RN_DECISION_QUESTION_NOUL:   type = LLAMA_POOL_SPAN_TYPE_DECISION_QUESTION_NOUL;   break;
+                case LLAMA_RN_DECISION_QUESTION_CHOICE: type = LLAMA_POOL_SPAN_TYPE_DECISION_QUESTION_CHOICE; break;
+                case LLAMA_RN_DECISION_QUESTION_SCORE:  type = LLAMA_POOL_SPAN_TYPE_DECISION_QUESTION_SCORE;  break;
             }
         } else if (string_starts_with(piece, DECISION_OPTION)) {
             piece = piece.substr(DECISION_OPTION.size());
-            order = LLAMA_DECISION_ORDER_OPTION;
+            type = LLAMA_POOL_SPAN_TYPE_DECISION_OPTION;
             prompt.n_scores++;
         }
 
         const std::vector<llama_token> piece_tokens = common_tokenize(vocab, piece, false, true);
-        if (order != LLAMA_DECISION_ORDER_NONE && piece_tokens.empty()) {
+        if (type != LLAMA_POOL_SPAN_TYPE_DEFAULT && piece_tokens.empty()) {
             throw std::invalid_argument("the instructions and the options of a question must not be empty");
         }
         prompt.tokens.insert(prompt.tokens.end(), piece_tokens.begin(), piece_tokens.end());
-        prompt.order.resize(prompt.tokens.size(), order);
+        // each question and each option is one span
+        int32_t span = 0;
+        if (type != LLAMA_POOL_SPAN_TYPE_DEFAULT) {
+            prompt.span_types.push_back(type);
+            span = (int32_t) prompt.span_types.size();
+        }
+        prompt.span.resize(prompt.tokens.size(), span);
     }
 
     size_t n_options = 0;
@@ -2714,11 +2720,12 @@ static void decision_eval_mixed(
     llama_pos n_past = 0;
     decision_add_chunks_mixed(mctx, ctx, seq_id, decision_flatten({prompt.media}), true, batch, embds, n_past);
 
-    // the decision order covers the text after the media, the media have none
+    // the pool spans cover the text after the media, the media have none
     for (size_t j = 0; j < prompt.tokens.size(); j++) {
         const int32_t idx = batch.add(prompt.tokens[j], n_past++, seq_id, true);
-        if (!prompt.order.empty()) {
-            batch.tokens[idx].decision_order = prompt.order[j];
+        if (!prompt.span.empty() && prompt.span[j] != 0) {
+            batch.tokens[idx].span      = prompt.span[j];
+            batch.tokens[idx].span_type = prompt.span_types[prompt.span[j] - 1];
         }
     }
     GGML_ASSERT((size_t) batch.size() == n_total);
@@ -3096,8 +3103,9 @@ std::vector<float> llama_rn_decision_eval(
                 (prompt.slots.empty() ? j + 1 == n_tokens
                                       : std::find(prompt.slots.begin(), prompt.slots.end(), (int32_t) j) != prompt.slots.end());
             const int32_t idx = batch.add(tokens[j], j, seq_id, output);
-            if (!prompt.order.empty()) {
-                batch.tokens[idx].decision_order = prompt.order[j];
+            if (!prompt.span.empty() && prompt.span[j] != 0) {
+                batch.tokens[idx].span      = prompt.span[j];
+                batch.tokens[idx].span_type = prompt.span_types[prompt.span[j] - 1];
             }
         }
         const int32_t ret = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
@@ -3164,9 +3172,16 @@ static std::vector<float> decision_read_outputs(
         return embd;
     };
 
-    // joint head: the scores are the first rows
-    for (int32_t i = 0; i < prompt.n_scores; i++) {
-        scores.push_back(get_embd(i_last + i)[0]);
+    // joint head: one score per option span
+    for (size_t i = 0; i < prompt.span_types.size(); i++) {
+        if (prompt.span_types[i] != LLAMA_POOL_SPAN_TYPE_DECISION_OPTION) {
+            continue;
+        }
+        const float * embd = llama_get_embeddings_pool_span(ctx, (int32_t) i + 1);
+        if (embd == nullptr) {
+            throw std::runtime_error("failed to get the score of an option, the question and its options must fit in one batch");
+        }
+        scores.push_back(embd[0]);
     }
 
     const int32_t n_embd_out = llama_model_n_embd_out(llama_get_model(ctx));
