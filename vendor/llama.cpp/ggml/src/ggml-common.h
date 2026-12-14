@@ -218,6 +218,19 @@ typedef struct {
 } block_mxfp4;
 static_assert(sizeof(block_mxfp4) == sizeof(uint8_t) + QK_MXFP4/2, "wrong mxfp4 block size/padding");
 
+// NVQ2 (Off Grid AI): 2-dim vector quantization. Every 64 weights pick one of the matrix's 16 codebooks (16 pairs of
+// int8 each) and a 4-bit scale; each code byte holds two 4-bit pair indices. The codebooks live in the weight's
+// companion .scale tensor (int8 [512, n_expert]: 16 books x [16 coord0][16 coord1]). For 64-chunk c, code byte j:
+//   lo = qs[16c+j] & 15: w[64c+j] = d*(s+1)*c0[lo], w[64c+16+j] = d*(s+1)*c1[lo]
+//   hi = qs[16c+j] >> 4: w[64c+32+j] = d*(s+1)*c0[hi], w[64c+48+j] = d*(s+1)*c1[hi]   (s, book from meta[c])
+#define QK_NVQ2 256
+typedef struct {
+    ggml_half d;      // scale (one per row in practice)
+    uint8_t meta[4];  // per 64 weights: lo nibble scale s, hi nibble codebook
+    uint8_t qs[64];   // 4 x 16 code bytes
+} block_nvq2;
+static_assert(sizeof(block_nvq2) == sizeof(ggml_half) + 4 + 64, "wrong nvq2 block size/padding");
+
 #define QK_NVFP4 64
 #define QK_NVFP4_SUB 16  // sub-block size for per-group scales
 typedef struct {

@@ -7,6 +7,7 @@
 #include "ggml-cpu-impl.h"
 #include "ggml-impl.h"
 #include "quants.h"
+#include "nvq2.h"
 #include "ggml-threading.h"
 #include "unary-ops.h"
 #include "binary-ops.h"
@@ -285,6 +286,11 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
     [GGML_TYPE_Q8_1] = {
         .from_float               = quantize_row_q8_1,
         .vec_dot_type             = GGML_TYPE_Q8_1,
+        .nrows                    = 1,
+    },
+    [GGML_TYPE_NVQ2] = {
+        // dots go through ggml_nvq2_vec_dot_multi, which also needs the codebooks (src[3] of MUL_MAT_ID)
+        .vec_dot_type             = GGML_TYPE_Q8_K,
         .nrows                    = 1,
     },
     [GGML_TYPE_MXFP4] = {
@@ -1600,6 +1606,32 @@ static void ggml_compute_forward_mul_mat_id_one_chunk(
 
     float tmp[16];
 
+    if (type == GGML_TYPE_NVQ2) {
+        // NVQ2: one row against up to 16 tokens per call, so each weight chunk is decoded once per 16 tokens
+        const int8_t * books = (const int8_t *) dst->src[3]->data + cur_a*dst->src[3]->nb[1];
+        for (int64_t iir1 = ir1_start; iir1 < ir1_end; iir1 += NVQ2_MAX_Y) {
+            const int ny = (int) MIN(NVQ2_MAX_Y, ir1_end - iir1);
+            const void * ys[NVQ2_MAX_Y];
+            float * dcols[NVQ2_MAX_Y];
+            for (int t = 0; t < ny; t++) {
+                const struct mmid_row_mapping row_mapping = MMID_MATRIX_ROW(cur_a, iir1 + t);
+                const int64_t i11 = row_mapping.i1 % ne11;
+                const int64_t i12 = row_mapping.i2;
+                ys[t]    = (const char *) wdata + (i11 + i12*ne11)*row_size;
+                dcols[t] = (float *) ((char *) dst->data + (row_mapping.i1*nb1 + i12*nb2));
+            }
+            for (int64_t ir0 = ir0_start; ir0 < ir0_end; ++ir0) {
+                ggml_nvq2_vec_dot_multi(ne00, src0_cur + ir0*nb01, books, ys, ny, tmp);
+                for (int t = 0; t < ny; t++) {
+                    dcols[t][ir0] = tmp[t];
+                }
+            }
+        }
+        GGML_UNUSED(vec_dot);
+        GGML_UNUSED(src1_cont);
+        return;
+    }
+
     for (int64_t iir1 = ir1_start; iir1 < ir1_end; iir1 += blck_1) {
         for (int64_t iir0 = ir0_start; iir0 < ir0_end; iir0 += blck_0) {
             for (int64_t ir1 = iir1; ir1 < iir1 + blck_1 && ir1 < ir1_end; ++ir1) {
@@ -1649,7 +1681,7 @@ static void ggml_compute_forward_mul_mat_id_scale(
         const struct ggml_compute_params * params,
               struct ggml_tensor * dst) {
     const struct ggml_tensor * scale = dst->src[3];
-    if (!scale) {
+    if (!scale || dst->src[0]->type == GGML_TYPE_NVQ2) { // NVQ2's .scale is its codebooks, applied in the dot
         return;
     }
 

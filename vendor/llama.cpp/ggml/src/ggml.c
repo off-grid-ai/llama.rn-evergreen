@@ -758,6 +758,13 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
         .is_quantized             = true,
         .from_float_ref           = (ggml_from_float_t) quantize_row_q8_1_ref,
     },
+    [GGML_TYPE_NVQ2] = {
+        .type_name                = "nvq2",
+        .blck_size                = QK_NVQ2,
+        .type_size                = sizeof(block_nvq2),
+        .is_quantized             = true,
+        // no to_float: decoding needs the codebooks in the weight's .scale tensor (see ggml-cpu/nvq2)
+    },
     [GGML_TYPE_MXFP4] = {
         .type_name                = "mxfp4",
         .blck_size                = QK_MXFP4,
@@ -1382,10 +1389,17 @@ bool ggml_needs_scale(enum ggml_type type) {
     switch (type) {
         case GGML_TYPE_NVFP4:
         case GGML_TYPE_F8_E4M3:
+        case GGML_TYPE_NVQ2:   // its .scale carries the codebooks
             return true;
         default:
             return false;
     }
+}
+
+// NVQ2's .scale is its codebooks: 512 bytes per expert (int8; F32 only in buffer-support probes)
+bool ggml_nvq2_books_ok(const struct ggml_tensor * a, const struct ggml_tensor * s) {
+    return a->type == GGML_TYPE_NVQ2 && (s->type == GGML_TYPE_I8 || s->type == GGML_TYPE_F32) &&
+           s->ne[0] == 512 && s->ne[1] == a->ne[2] && s->ne[2] == 1 && s->ne[3] == 1;
 }
 
 const char * ggml_op_name(enum ggml_op op) {
@@ -3425,7 +3439,7 @@ struct ggml_tensor * ggml_mul_mat_ext(
                 __func__, ggml_type_name(b->type));
         GGML_ABORT("fatal error");
     }
-    GGML_ASSERT(scale_a == NULL || scale_a->type == GGML_TYPE_F32);
+    GGML_ASSERT(scale_a == NULL || scale_a->type == GGML_TYPE_F32 || ggml_nvq2_books_ok(a, scale_a));
     GGML_ASSERT(scale_b == NULL || scale_b->type == GGML_TYPE_F32);
 
     const int64_t ne[4] = { a->ne[1], b->ne[1], b->ne[2], b->ne[3] };
@@ -3436,7 +3450,7 @@ struct ggml_tensor * ggml_mul_mat_ext(
     result->src[1] = b;
 
     if (scale_a) {
-        GGML_ASSERT(ggml_is_scalar(scale_a) || (ggml_is_vector(scale_a) && scale_a->ne[0] == a->ne[1]));
+        GGML_ASSERT(ggml_is_scalar(scale_a) || (ggml_is_vector(scale_a) && scale_a->ne[0] == a->ne[1]) || ggml_nvq2_books_ok(a, scale_a));
         result->src[2] = scale_a;
     }
 
@@ -3503,7 +3517,7 @@ struct ggml_tensor * ggml_mul_mat_id_ext(
         GGML_ABORT("fatal error");
     }
     GGML_ASSERT(!ggml_needs_scale(as->type) || scale_as != NULL);
-    GGML_ASSERT(scale_as == NULL || scale_as->type == GGML_TYPE_F32);
+    GGML_ASSERT(scale_as == NULL || scale_as->type == GGML_TYPE_F32 || ggml_nvq2_books_ok(as, scale_as));
     GGML_ASSERT(scale_b == NULL || scale_b->type == GGML_TYPE_F32);
 
     GGML_ASSERT(as->ne[3] == 1); // as is 3d (one matrix per expert)
@@ -3526,7 +3540,7 @@ struct ggml_tensor * ggml_mul_mat_id_ext(
         const bool per_tensor = ggml_is_scalar(s);
         const bool per_expert = ggml_is_vector(s) && s->ne[0] == as->ne[2];
         const bool per_ch_exp = s->ne[0] == as->ne[1] && s->ne[1] == as->ne[2] && s->ne[2] == 1 && s->ne[3] == 1;
-        GGML_ASSERT(per_tensor || per_expert || per_ch_exp);
+        GGML_ASSERT(per_tensor || per_expert || per_ch_exp || ggml_nvq2_books_ok(as, s));
         result->src[3] = s;
     }
 

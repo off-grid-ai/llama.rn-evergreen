@@ -5656,6 +5656,10 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
             {
                 VALIDATE_ROW_DATA_E_E8M0_IMPL(block_mxfp4, data, nb);
             } break;
+        case GGML_TYPE_NVQ2:
+            {
+                VALIDATE_ROW_DATA_D_F16_IMPL(block_nvq2, data, nb);
+            } break;
         case GGML_TYPE_NVFP4:
             {
                 // TODO: validate each unsigned E4M3 scale; NaN encodings and scales with the sign bit set are invalid.
