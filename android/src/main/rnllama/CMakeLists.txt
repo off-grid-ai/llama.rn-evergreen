@@ -270,14 +270,19 @@ function(build_rnllama_library target_name arch cpu_flags)
             target_link_directories(${target_name} PRIVATE ${OPENCL_STUB_DIR})
             target_link_libraries(${target_name} PRIVATE OpenCL)
         else()
-            message(WARNING
-                "OpenCL library not found. Please build with ./scripts/build-opencl.sh")
+            message(FATAL_ERROR
+                "OpenCL link stub missing at ${OPENCL_STUB}. Build it first: ./scripts/build-opencl.sh")
         endif()
 
-        target_include_directories(${variant_objects} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+        # Upstream splits the backend across ggml-opencl/*.cpp and ops/*.cpp; take every one,
+        # as upstream CMakeLists does, so new op files never leave undefined symbols.
+        file(GLOB GGML_OPENCL_SOURCES CONFIGURE_DEPENDS
+            "${RNLLAMA_GGML_OPENCL_DIR}/*.cpp"
+            "${RNLLAMA_GGML_OPENCL_DIR}/ops/*.cpp"
+        )
+        target_include_directories(${variant_objects} PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${RNLLAMA_GGML_OPENCL_DIR})
         target_sources(${variant_objects} PRIVATE
-            ${RNLLAMA_GGML_OPENCL_DIR}/ggml-opencl.cpp
-            ${RNLLAMA_GGML_OPENCL_DIR}/cl-program-cache.cpp
+            ${GGML_OPENCL_SOURCES}
             ${GGML_OPENCL_KERNEL_HEADERS}
         )
         target_compile_options(${variant_objects} PRIVATE
