@@ -5091,6 +5091,15 @@ llama_context * llama_init_from_model(
         return nullptr;
     }
 
+    // a conversion can keep the NextN count in the metadata and drop the layer itself; building its graph would abort
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+        const uint32_t il = model->hparams.n_layer();
+        if (il < model->layers.size() && !model->layers[il].nextn.eh_proj && !model->layers[il].attn_norm) {
+            LLAMA_LOG_WARN("%s: context type MTP requested but model doesn't contain MTP layers (metadata only)\n", __func__);
+            return nullptr;
+        }
+    }
+
     try {
         auto * ctx = new llama_context(*model, params);
         const auto & cparams = ctx->get_cparams();
