@@ -1239,4 +1239,61 @@ void llama_rn_context::clearCache(bool clear_data) {
     }
 }
 
+struct llama_rn_context::held_state {
+    std::vector<uint8_t> data;
+    std::vector<llama_token> embd;
+    std::vector<rn_state_checkpoint> checkpoints;
+    std::vector<std::string> media_hashes;
+    llama_pos n_past = 0;
+};
+
+bool llama_rn_context::holdState() {
+    held.reset();
+    if (ctx == nullptr || completion == nullptr || slot_manager != nullptr ||
+        completion->spec != nullptr || completion->embd.empty()) {
+        return false;
+    }
+    auto h = std::make_shared<held_state>();
+    try {
+        h->data.resize(llama_state_seq_get_size(ctx, 0));
+    } catch (const std::bad_alloc &) {
+        LOG_WARNING("no memory to hold the chat state");
+        return false;
+    }
+    const size_t written = h->data.empty() ? 0 : llama_state_seq_get_data(ctx, h->data.data(), h->data.size(), 0);
+    if (written == 0) {
+        return false;
+    }
+    h->data.resize(written);
+    h->embd = completion->embd;
+    h->n_past = completion->n_past;
+    h->checkpoints = std::move(completion->state_checkpoints);
+    completion->clearStateCheckpoints();
+    if (mtmd_wrapper != nullptr) {
+        h->media_hashes = mtmd_wrapper->bitmap_past_hashes;
+    }
+    held = std::move(h);
+    return true;
+}
+
+bool llama_rn_context::restoreHeldState() {
+    if (!held || ctx == nullptr || completion == nullptr) {
+        return false;
+    }
+    auto h = std::move(held);
+    clearCache(false);
+    if (llama_state_seq_set_data(ctx, h->data.data(), h->data.size(), 0) == 0) {
+        LOG_WARNING("the held chat state could not be restored; the next turn reads its prompt again");
+        clearCache(false);
+        return false;
+    }
+    completion->embd = std::move(h->embd);
+    completion->n_past = h->n_past;
+    completion->state_checkpoints = std::move(h->checkpoints);
+    if (mtmd_wrapper != nullptr) {
+        mtmd_wrapper->bitmap_past_hashes = std::move(h->media_hashes);
+    }
+    return true;
+}
+
 }

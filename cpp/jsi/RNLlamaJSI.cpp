@@ -2338,6 +2338,36 @@ namespace rnllama_jsi {
         );
         runtime.global().setProperty(runtime, "llamaClearCache", clearCache);
 
+        auto holdState = jsi::Function::createFromHostFunction(runtime,
+            jsi::PropNameID::forAscii(runtime, "llamaHoldState"),
+            1,
+            [callInvoker](jsi::Runtime& runtime, const jsi::Value& thisValue, const jsi::Value* arguments, size_t count) -> jsi::Value {
+                int contextId = (int)arguments[0].asNumber();
+                return createPromiseTask(runtime, callInvoker, [contextId]() -> PromiseResultGenerator {
+                    auto ctx = getContextOrThrow(contextId);
+                    ContextClaim claim(ctx);
+                    const bool ok = ctx->holdState();
+                    return [ok](jsi::Runtime& rt) { return jsi::Value(ok); };
+                }, contextId);
+            }
+        );
+        runtime.global().setProperty(runtime, "llamaHoldState", holdState);
+
+        auto restoreHeldState = jsi::Function::createFromHostFunction(runtime,
+            jsi::PropNameID::forAscii(runtime, "llamaRestoreHeldState"),
+            1,
+            [callInvoker](jsi::Runtime& runtime, const jsi::Value& thisValue, const jsi::Value* arguments, size_t count) -> jsi::Value {
+                int contextId = (int)arguments[0].asNumber();
+                return createPromiseTask(runtime, callInvoker, [contextId]() -> PromiseResultGenerator {
+                    auto ctx = getContextOrThrow(contextId);
+                    ContextClaim claim(ctx);
+                    const bool ok = ctx->restoreHeldState();
+                    return [ok](jsi::Runtime& rt) { return jsi::Value(ok); };
+                }, contextId);
+            }
+        );
+        runtime.global().setProperty(runtime, "llamaRestoreHeldState", restoreHeldState);
+
         auto releaseVocoder = jsi::Function::createFromHostFunction(runtime,
             jsi::PropNameID::forAscii(runtime, "llamaReleaseVocoder"),
             1,

@@ -275,6 +275,17 @@ struct llama_rn_context {
 
     // Cache management
     void clearCache(bool clear_data = false);
+
+    // Run a side prompt (a suggestion, a title, tool routing) without losing the chat's memory:
+    // holdState() copies sequence 0 and its bookkeeping to RAM, restoreHeldState() puts it back.
+    // Both return false, changing nothing, when there is nothing to hold or the state cannot be
+    // copied (parallel slots, a speculative draft with its own memory).
+    bool holdState();
+    bool restoreHeldState();
+
+private:
+    struct held_state;
+    std::shared_ptr<held_state> held;
 };
 
 // Utility functions

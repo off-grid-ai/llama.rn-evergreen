@@ -181,6 +181,8 @@ declare global {
   var llamaGetAudioSampleRate: (contextId: number) => Promise<number>
   var llamaReleaseVocoder: (contextId: number) => Promise<void>
   var llamaClearCache: (contextId: number, clearData: boolean) => Promise<void>
+  var llamaHoldState: (contextId: number) => Promise<boolean>
+  var llamaRestoreHeldState: (contextId: number) => Promise<boolean>
 
   // Parallel decoding
   var llamaEnableParallelMode: (

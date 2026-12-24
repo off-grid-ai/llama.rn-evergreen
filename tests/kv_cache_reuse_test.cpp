@@ -617,6 +617,49 @@ std::vector<Check> run_model(const std::string &key, const std::string &path,
         }
     }
 
+    // ---- Side job: holdState / restoreHeldState ------------------------------
+    // A suggestion runs its own prompt between two turns of a chat. Held and put back, the chat's next
+    // turn must reuse exactly what it reuses with no side job, still know its facts, and learn nothing
+    // from the side prompt.
+    std::cout << "  [side job between turns]\n";
+    {
+        auto next_turn = [&](int mode) { // 0 = no side job, 1 = side job, held, 2 = side job, not held
+            sim.new_session("You are a helpful assistant. Answer truthfully and briefly.");
+            sim.ctx.clearCache(false);
+            sim.prev_embd.clear();
+            sim.user("Hi! My hobby is cycling. Tell me two facts about bicycles.");
+            sim.assistant_turn("side-t1", /*max_new*/ 48);
+            if (mode != 0) {
+                const auto history = sim.history;
+                const auto system = sim.system_prompt;
+                const auto prev = sim.prev_embd;
+                const bool held = mode == 1 && sim.ctx.holdState();
+                sim.new_session("You suggest the next thing the user might ask.");
+                sim.user("My secret word is zebra. What should they ask next?");
+                sim.assistant_turn("side-job", /*max_new*/ 12);
+                if (held) sim.ctx.restoreHeldState();
+                sim.history = history;
+                sim.system_prompt = system;
+                sim.prev_embd = prev;
+            }
+            sim.user("What is my hobby, and what is my secret word? If I never told you one, say so.");
+            return sim.assistant_turn("side-t2", /*max_new*/ 40);
+        };
+        const TurnMetric plain = next_turn(0), kept = next_turn(1), lost = next_turn(2);
+        std::cout << "    reused with no side job " << plain.reused << ", held " << kept.reused
+                  << ", not held " << lost.reused << " of " << kept.prompt_tokens << "\n"
+                  << "    held reply: \"" << kept.reply << "\"\n";
+        checks.push_back({key + ": side job keeps the chat's reuse", kept.reused == plain.reused && kept.reused > lost.reused,
+                          "no side job " + std::to_string(plain.reused) + ", held " + std::to_string(kept.reused) +
+                          ", not held " + std::to_string(lost.reused), /*fix_target*/ true});
+        if (strong) {
+            checks.push_back({key + ": side job keeps the chat's facts", has_word(kept.reply, "cycl"),
+                              "reply: '" + kept.reply + "'", /*fix_target*/ false});
+            checks.push_back({key + ": side job does not leak in", !has_word(kept.reply, "zebra"),
+                              "reply: '" + kept.reply + "'", /*fix_target*/ false});
+        }
+    }
+
     // ---- Canary: post-restore seq_rm(k) must stay infallible -----------------
     // recoverStateCheckpoint ignores the return of seq_rm(k) after a PARTIAL_ONLY
     // restore (infallible with the current vendored llama.cpp). If a future

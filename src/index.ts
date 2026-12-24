@@ -170,6 +170,8 @@ const jsiBindingKeys = [
   'llamaGetAudioSampleRate',
   'llamaReleaseVocoder',
   'llamaClearCache',
+  'llamaHoldState',
+  'llamaRestoreHeldState',
   'llamaEnableParallelMode',
   'llamaQueueCompletion',
   'llamaCancelRequest',
@@ -1431,6 +1433,22 @@ export class LlamaContext {
   async clearCache(clearData: boolean = false): Promise<void> {
     const { llamaClearCache } = getJsi()
     return llamaClearCache(this.id, clearData)
+  }
+
+  /**
+   * Copy the chat's evaluated state to RAM before a side prompt (a suggestion, a title, tool routing),
+   * so `restoreHeldState` can put it back and the chat's next turn does not read its history again.
+   * False when there is nothing to hold or this context cannot (parallel mode, MTP or a draft model).
+   */
+  async holdState(): Promise<boolean> {
+    const { llamaHoldState } = getJsi()
+    return llamaHoldState(this.id)
+  }
+
+  /** Put back the state `holdState` copied. False when none was held. */
+  async restoreHeldState(): Promise<boolean> {
+    const { llamaRestoreHeldState } = getJsi()
+    return llamaRestoreHeldState(this.id)
   }
 
   async release(): Promise<void> {

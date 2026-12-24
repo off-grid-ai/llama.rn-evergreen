@@ -496,6 +496,14 @@ if (!NativeModules.RNLlama) {
       'llamaClearCache',
       jest.fn(async () => {}),
     )
+    setGlobal(
+      'llamaHoldState',
+      jest.fn(async () => true),
+    )
+    setGlobal(
+      'llamaRestoreHeldState',
+      jest.fn(async () => true),
+    )
   }
 
   NativeModules.RNLlama = {
