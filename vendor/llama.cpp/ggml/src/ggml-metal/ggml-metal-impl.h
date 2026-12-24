@@ -118,6 +118,10 @@
 #define N_R0_TQ1_0 4
 #define N_SG_TQ1_0 2
 
+#define N_R0_PTQ1_0 5
+#define N_SG_PTQ1_0 1
+#define N_R0_ID_PTQ1_0 4
+
 // function constants offsets
 #define FC_FLASH_ATTN_EXT_PAD          100
 #define FC_FLASH_ATTN_EXT_BLK          200

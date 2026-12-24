@@ -41,6 +41,11 @@ bool ggml_metal_op_mul_mat_use_mm(const struct ggml_tensor * op, bool has_simdgr
            has_simdgroup_mm && ne11 > 8 && ne00 >= 32;
 }
 
+bool ggml_metal_op_mul_mat_ptq1_multicol(const struct ggml_tensor * op) {
+    return op->src[0]->type == GGML_TYPE_PTQ1_0 && op->src[1]->type == GGML_TYPE_F32 &&
+           op->src[1]->nb[0] == sizeof(float) && op->src[1]->ne[1] >= 2 && op->src[1]->ne[1] <= 4;
+}
+
 bool ggml_metal_op_mul_mat_id_use_mm(const struct ggml_tensor * op, bool has_simdgroup_mm) {
     const int64_t ne00 = op->src[0]->ne[0];
     const int64_t ne02 = op->src[0]->ne[2];

@@ -2842,6 +2842,54 @@ static void ggml_metal_op_mul_mat_scale(ggml_metal_op_t ctx, const ggml_tensor *
     ggml_metal_encoder_dispatch_threadgroups(enc, op->ne[1], op->ne[2]*op->ne[3], 1, nth, 1, 1);
 }
 
+// PTQ1_0 at 5..8 rows (speculative verify, small prompts): mul_mv_ext's arithmetic with 4 rows and up to 5 columns
+// per lane (6..8 rows: two tiles of 3-4), so each weight is read once at 5 rows and twice at 6..8.
+static bool ggml_metal_op_mul_mat_ptq1_extc_supported(const ggml_tensor * op) {
+    if (!op->src[0] || !op->src[1] || op->src[0]->type != GGML_TYPE_PTQ1_0 || op->src[1]->type != GGML_TYPE_F32) return false;
+    const int64_t ne11 = op->src[1]->ne[1];
+    return ne11 >= 5 && ne11 <= 8 && op->src[0]->ne[0] % 128 == 0 && op->src[0]->nb[1] % 4 == 0 &&
+           op->src[1]->nb[0] == sizeof(float) && op->src[1]->nb[1] % 16 == 0 && ggml_is_contiguous(op) &&
+           op->src[0]->ne[2] == 1 && op->src[0]->ne[3] == 1 && op->src[1]->ne[2] == 1 && op->src[1]->ne[3] == 1;
+}
+
+static int ggml_metal_op_mul_mat_ptq1_extc(ggml_metal_op_t ctx, int idx) {
+    ggml_tensor * op = ctx->node(idx);
+    ggml_metal_library_t lib = ctx->lib;
+    ggml_metal_encoder_t enc = ctx->enc;
+
+    GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
+    GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
+    GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
+    GGML_TENSOR_LOCALS(uint64_t, nb1, op->src[1], nb);
+    GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
+
+    const int nx    = 8; // lanes per row, as mul_mv_ext
+    const int nr1   = ne11 <= 5 ? ne11 : (ne11 + 1)/2;
+    const int nrl   = 4; // rows per lane
+    const int nsg   = 2; // simdgroups per threadgroup
+
+    auto pipeline = ggml_metal_library_get_pipeline_mul_mv_ptq1_extc(lib, nx, nr1, nrl, nsg);
+
+    ggml_metal_kargs_mul_mv_ext args = {
+        /*.ne00  =*/ ne00, /*.ne01  =*/ ne01, /*.ne02  =*/ ne02,
+        /*.nb00  =*/ nb00, /*.nb01  =*/ nb01, /*.nb02  =*/ nb02, /*.nb03  =*/ nb03,
+        /*.ne10  =*/ ne10, /*.ne11  =*/ ne11, /*.ne12  =*/ ne12,
+        /*.nb10  =*/ nb10, /*.nb11  =*/ nb11, /*.nb12  =*/ nb12, /*.nb13  =*/ nb13,
+        /*.ne0   =*/ ne0,  /*.ne1   =*/ ne1,  /*.r2    =*/ 1,    /*.r3    =*/ 1,
+    };
+
+    ggml_metal_encoder_set_pipeline(enc, pipeline);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
+
+    const int rows_tg = pipeline.nr0*nsg;
+    ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + rows_tg - 1)/rows_tg, (ne11 + nr1 - 1)/nr1, 1, 32, nsg, 1);
+
+    return 1;
+}
+
 static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
     ggml_tensor * op = ctx->node(idx);
 
@@ -2856,6 +2904,43 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
 
     if (props_dev->has_simdgroup_mm && ggml_metal_op_mul_mat_use_mma(op)) {
         return ggml_metal_op_mul_mat_mma(ctx, idx);
+    }
+
+    if (ggml_metal_op_mul_mat_ptq1_extc_supported(op)) {
+        return ggml_metal_op_mul_mat_ptq1_extc(ctx, idx);
+    }
+
+    // PTQ1_0 decode, 1 row, trits decoded as fp16 subnormals
+    {
+        const ggml_tensor * s0 = op->src[0];
+        const ggml_tensor * s1 = op->src[1];
+        if (s0->type == GGML_TYPE_PTQ1_0 && s1->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+            s1->ne[1] == 1 && s0->ne[2] == 1 && s0->ne[3] == 1 && s1->ne[2] == 1 && s1->ne[3] == 1 &&
+            s0->ne[0] % 128 == 0 && s1->nb[0] == sizeof(float) && s0->nb[1] % 4 == 0 && ggml_is_contiguous(op)) {
+            const int nr0 = 8;
+            // enough threadgroups without splitting K from 10240 rows (measured M2 Pro)
+            const int nsg = s0->ne[1] >= 10240 ? 1 : 2;
+
+            auto pipeline = ggml_metal_library_get_pipeline_mul_mv_ptq1_sn(lib, nr0, nsg);
+
+            ggml_metal_kargs_mul_mv args = {};
+            args.ne00 = (int32_t) s0->ne[0];
+            args.ne01 = (int32_t) s0->ne[1];
+            args.nb01 = s0->nb[1];
+            args.ne0  = (int32_t) op->ne[0];
+            args.ne1  = (int32_t) op->ne[1];
+            args.nr0  = nr0;
+
+            ggml_metal_encoder_set_pipeline(enc, pipeline);
+            ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(s0), 1);
+            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(s1), 2);
+            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op), 3);
+            ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
+            ggml_metal_encoder_dispatch_threadgroups(enc, (int) ((s0->ne[1] + nr0 - 1)/nr0), 1, 1, 32, nsg, 1);
+
+            return 1;
+        }
     }
 
     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
@@ -2883,6 +2968,7 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
            op->src[0]->type == GGML_TYPE_F16  ||
            op->src[0]->type == GGML_TYPE_BF16 ||
            op->src[0]->type == GGML_TYPE_Q1_0 ||
+           (op->src[0]->type == GGML_TYPE_PTQ1_0 && !ggml_metal_op_mul_mat_ptq1_multicol(op)) ||
            op->src[0]->type == GGML_TYPE_Q2_0 ||
            op->src[0]->type == GGML_TYPE_Q4_0 ||
            op->src[0]->type == GGML_TYPE_Q4_1 ||
