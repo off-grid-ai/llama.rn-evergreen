@@ -1,6 +1,6 @@
 --- a/common/common.h
 +++ b/common/common.h
-@@ -169,6 +169,12 @@
+@@ -176,6 +176,12 @@
      COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT        = 1 << 9,
      COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT_TAU    = 1 << 10,
      COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT_ETA    = 1 << 11,
@@ -13,7 +13,7 @@
  };
  
  enum common_speculative_type {
-@@ -290,6 +296,7 @@
+@@ -300,6 +306,7 @@
      // reasoning budget sampler parameters
      // these are populated by the server/CLI based on chat template params
      int32_t                   reasoning_budget_tokens   = -1;  // -1 = disabled, >= 0 = token budget
@@ -21,7 +21,26 @@
      std::vector<llama_token>  reasoning_budget_start;          // start tag token sequence
      std::vector<llama_tokens> reasoning_budget_end;            // end tag token sequences; the first tag is used as the forcing sequence
      std::vector<llama_token>  reasoning_budget_forced;         // forced sequence (message + first end tag)
-@@ -451,6 +458,7 @@
+@@ -434,7 +441,17 @@
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR;
+         });
+ 
+-        return needs_rs_seq ? draft.n_max : 0u;
++        // llama.rn: n-gram drafts roll back the same way on recurrent/hybrid models (the engine
++        // ignores this for others). Drafts are cut to it, so it also bounds the snapshot memory.
++        const bool needs_ngram = std::any_of(types.begin(), types.end(), [&](auto t) {
++            return t == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE  ||
++                   t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K   ||
++                   t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V ||
++                   t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD     ||
++                   t == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
++        });
++
++        return std::max<uint32_t>(needs_rs_seq ? draft.n_max : 0u, needs_ngram ? 8u : 0u);
+     }
+ };
+ 
+@@ -484,6 +501,7 @@
  struct ggml_opt_optimizer_params common_opt_lr_pars(void * userdata);
  
  struct common_params {
@@ -29,7 +48,7 @@
      int32_t n_predict             =    -1; // max. number of new tokens to predict, -1 == no limit
      int32_t n_ctx                 =     0; // context size, 0 == context the model was trained with
      int32_t n_batch               =  2048; // logical batch size for prompt processing (must be >=32 to use BLAS)
-@@ -590,6 +598,9 @@
+@@ -623,6 +641,9 @@
  
      bool single_turn       = false; // single turn chat conversation
  

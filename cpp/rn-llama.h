@@ -7,6 +7,7 @@
 #include <thread>
 #include <codecvt>
 #include "chat.h"
+#include "speculative.h"
 #include "common.h"
 #include "ggml.h"
 #include "ggml-cpu.h"
@@ -329,6 +330,15 @@ bool read_gguf_file_info(const std::string & path, gguf_file_info & info,
                          const std::vector<std::string> & skip = {});
 
 // Logging functions
+// Whether a speculation type drafts with a model (a draft head or a standalone draft model); n-gram types do not.
+bool speculative_uses_draft_context(const common_params_speculative & speculative);
+// Whether any speculation type can propose tokens with these settings.
+bool speculative_enabled(const common_params_speculative & speculative);
+// The longest draft one step may verify: what the types propose, within what the target can roll back.
+int32_t speculative_draft_limit(const llama_rn_context & rn, const common_speculative * spec);
+// Throws when a rejected draft could not be rolled back on this model.
+void check_speculative_rollback(const llama_rn_context & rn, const common_params_speculative & speculative);
+
 void log(const char *level, const char *function, int line, const char *format, ...);
 
 // Logging macros

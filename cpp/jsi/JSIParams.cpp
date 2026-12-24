@@ -135,8 +135,11 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
     // ---- speculative decoding options -----------------------------------
 
     static std::string normalizeSpeculativeTypeName(std::string name) {
-        if (name == "mtp") {
-            return "draft-mtp";
+        if (name == "mtp" || name == "eagle3" || name == "dflash") {
+            return "draft-" + name;
+        }
+        if (name == "ngram") {
+            return "ngram-cache";
         }
         return name;
     }
@@ -290,16 +293,23 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
             throw std::invalid_argument("MTP requires spec_draft_n_max > 0");
         }
 
-        // A draft-simple pair with n_max <= 0 would silently run without speculation.
-        if (hasSpeculativeType(cparams.speculative, COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE) &&
-            cparams.speculative.draft.n_max <= 0) {
-            throw std::invalid_argument("draft-simple requires spec_draft_n_max > 0");
-        }
-
-        // Without a draft model the target itself would be used as its own draft.
-        if (hasSpeculativeType(cparams.speculative, COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE) &&
-            !cparams.speculative.has_dft()) {
-            throw std::invalid_argument("draft-simple requires a draft model (speculative.draft.model or model_draft)");
+        // Without a draft file the target itself would be loaded as its own draft.
+        static const std::pair<common_speculative_type, const char *> needsDraftFile[] = {
+            {COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE,   "draft-simple"},
+            {COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3,   "draft-eagle3"},
+            {COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH,   "draft-dflash"},
+            {COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK,   "draft-dspark"},
+            {COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2,  "draft-dflash2"},
+            {COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR, "draft-lilicorr"},
+        };
+        for (const auto& [type, name] : needsDraftFile) {
+            if (!hasSpeculativeType(cparams.speculative, type)) continue;
+            if (cparams.speculative.draft.n_max <= 0) {
+                throw std::invalid_argument(std::string(name) + " requires spec_draft_n_max > 0");
+            }
+            if (!cparams.speculative.has_dft()) {
+                throw std::invalid_argument(std::string(name) + " requires a draft model (speculative.draft.model or model_draft)");
+            }
         }
     }
 

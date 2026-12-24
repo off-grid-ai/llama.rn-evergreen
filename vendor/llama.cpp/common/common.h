@@ -441,7 +441,17 @@ struct common_params_speculative {
                    t == COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR;
         });
 
-        return needs_rs_seq ? draft.n_max : 0u;
+        // llama.rn: n-gram drafts roll back the same way on recurrent/hybrid models (the engine
+        // ignores this for others). Drafts are cut to it, so it also bounds the snapshot memory.
+        const bool needs_ngram = std::any_of(types.begin(), types.end(), [&](auto t) {
+            return t == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE  ||
+                   t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K   ||
+                   t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V ||
+                   t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD     ||
+                   t == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
+        });
+
+        return std::max<uint32_t>(needs_rs_seq ? draft.n_max : 0u, needs_ngram ? 8u : 0u);
     }
 };
 

@@ -80,7 +80,7 @@ common_speculative* llama_rn_slot_manager::ensure_mtp_speculative(common_params&
     const auto& draft = params.speculative.draft;
     const bool compatible =
         mtp_spec != nullptr &&
-        mtp_spec_ctx != nullptr &&
+        mtp_spec_types == params.speculative.types &&
         mtp_spec_n_max == draft.n_max &&
         mtp_spec_n_min == draft.n_min &&
         mtp_spec_p_min == draft.p_min &&
@@ -105,7 +105,7 @@ common_speculative* llama_rn_slot_manager::ensure_mtp_speculative(common_params&
     }
 
     mtp_spec_ctx = parent_ctx->createMTPDraftContext(params);
-    if (mtp_spec_ctx == nullptr) {
+    if (mtp_spec_ctx == nullptr && speculative_uses_draft_context(params.speculative)) {
         throw std::runtime_error("failed to create draft context");
     }
 
@@ -115,11 +115,14 @@ common_speculative* llama_rn_slot_manager::ensure_mtp_speculative(common_params&
     const uint32_t n_seq = std::max<int32_t>(1, n_parallel);
     mtp_spec = common_speculative_init(params.speculative, n_seq);
     if (mtp_spec == nullptr) {
-        llama_free(mtp_spec_ctx);
+        if (mtp_spec_ctx != nullptr) {
+            llama_free(mtp_spec_ctx);
+        }
         mtp_spec_ctx = nullptr;
         throw std::runtime_error("failed to initialize speculative decoding");
     }
 
+    mtp_spec_types = params.speculative.types;
     mtp_spec_n_max = draft.n_max;
     mtp_spec_n_min = draft.n_min;
     mtp_spec_p_min = draft.p_min;
@@ -159,6 +162,7 @@ void llama_rn_slot_manager::reset_mtp_speculative() {
         mtp_spec_ctx = nullptr;
     }
 
+    mtp_spec_types.clear();
     mtp_spec_n_max = 0;
     mtp_spec_n_min = 0;
     mtp_spec_p_min = 0.0f;

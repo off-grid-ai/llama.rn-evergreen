@@ -121,6 +121,7 @@ struct llama_rn_slot_manager {
     // speculative context per slot.
     common_speculative *mtp_spec = nullptr;
     llama_context *mtp_spec_ctx = nullptr;
+    std::vector<common_speculative_type> mtp_spec_types;
     int32_t mtp_spec_n_max = 0;
     int32_t mtp_spec_n_min = 0;
     float mtp_spec_p_min = 0.0f;

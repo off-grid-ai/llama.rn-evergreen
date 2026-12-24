@@ -736,15 +736,9 @@ void llama_rn_context_completion::updateGenerationTiming() {
 }
 
 bool llama_rn_context_completion::shouldUseMTP() const {
-    // Draft-simple pairs run the same draft/process/accept cycle as MTP in the direct
-    // completion path; keeping this gate MTP-only silently disabled speculation for
-    // draft-simple in normal (non-queued) completions.
-    const auto & types = parent_ctx->params.speculative.types;
-    // TTS steps feed embedding rows a draft cannot predict.
-    return !parent_ctx->isVocoderEnabled() &&
-        (std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != types.end() ||
-         std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE) != types.end()) &&
-        parent_ctx->params.speculative.draft.n_max > 0;
+    // Every speculation type (draft heads, a draft model, n-gram) runs the same
+    // draft/process/accept cycle. TTS steps feed embedding rows a draft cannot predict.
+    return !parent_ctx->isVocoderEnabled() && speculative_enabled(parent_ctx->params.speculative);
 }
 
 void llama_rn_context_completion::resetSpeculative() {
@@ -772,36 +766,12 @@ void llama_rn_context_completion::initMTP() {
         throw std::runtime_error("speculative decoding requires a non-empty prompt");
     }
 
-    const auto n_mtp = parent_ctx->params.speculative.draft.n_max;
-    // Rollback (rs) sequences are only allocated for MTP-style drafts (see
-    // common_params_speculative::need_n_rs_seq), not for draft-simple.
-    const bool is_mtp = std::find(
-        parent_ctx->params.speculative.types.begin(),
-        parent_ctx->params.speculative.types.end(),
-        COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != parent_ctx->params.speculative.types.end();
-    if (is_mtp &&
-        (llama_model_is_recurrent(parent_ctx->model) || llama_model_is_hybrid(parent_ctx->model)) &&
-        llama_n_rs_seq(parent_ctx->ctx) < (uint32_t) n_mtp) {
-        throw std::runtime_error(
-            "MTP for recurrent or hybrid models must be enabled when loading the model "
-            "with speculative.type='draft-mtp' and speculative.n_max/spec_draft_n_max set");
-    }
-
-    // Rejected drafts are removed with seq_rm on the target and the draft context, which
-    // recurrent/hybrid memory can only do through rs sequences, so such a draft-simple
-    // pair would abort on the first rejection.
-    if (!is_mtp) {
-        const llama_model * model_dft = parent_ctx->getMTPDraftModel();
-        if (llama_model_is_recurrent(parent_ctx->model) || llama_model_is_hybrid(parent_ctx->model) ||
-            llama_model_is_recurrent(model_dft) || llama_model_is_hybrid(model_dft)) {
-            throw std::runtime_error("draft-simple does not support recurrent or hybrid models yet");
-        }
-    }
+    check_speculative_rollback(*parent_ctx, parent_ctx->params.speculative);
 
     resetSpeculative();
 
     spec_ctx.reset(parent_ctx->createMTPDraftContext(parent_ctx->params));
-    if (spec_ctx == nullptr) {
+    if (spec_ctx == nullptr && speculative_uses_draft_context(parent_ctx->params.speculative)) {
         throw std::runtime_error("failed to create draft context");
     }
 
@@ -819,7 +789,7 @@ void llama_rn_context_completion::initMTP() {
     // upstream state save/restore is a no-op — restoring a checkpoint would leave
     // stale speculative cells and corrupt the output. Disable the cache for it
     // (full-reprocess each turn) until upstream supports shared-cell restore.
-    if (llama_get_ctx_other(spec_ctx.get()) == parent_ctx->ctx) {
+    if (spec_ctx != nullptr && llama_get_ctx_other(spec_ctx.get()) == parent_ctx->ctx) {
         if (state_cache_enabled) {
             LOG_INFO("state cache disabled for this turn: mem-shared MTP draft "
                      "(shared-cell state restore is unsupported upstream)");
@@ -930,15 +900,17 @@ bool llama_rn_context_completion::refillMTPTokens() {
 
     spec_draft.clear();
 
+    // The longest draft any enabled type proposes, within what the target can roll back.
+    const int32_t n_draft_max = speculative_draft_limit(*parent_ctx, spec);
     const int32_t remaining =
         parent_ctx->params.n_predict < 0 ? std::numeric_limits<int32_t>::max() : (int32_t) n_remain;
     const int32_t n_draft_remaining = remaining == std::numeric_limits<int32_t>::max()
-        ? parent_ctx->params.speculative.draft.n_max
+        ? n_draft_max
         : std::max<int32_t>(0, remaining - 1);
     const int32_t n_draft_ctx = std::max<int32_t>(0, n_ctx - (int32_t) spec_n_past - 1);
     const int32_t n_draft_batch = std::max<int32_t>(0, llama_n_batch(parent_ctx->ctx) - 1);
     const int32_t n_draft_limit = std::min<int32_t>(
-        parent_ctx->params.speculative.draft.n_max,
+        n_draft_max,
         std::min<int32_t>(n_draft_remaining, std::min<int32_t>(n_draft_ctx, n_draft_batch)));
 
     if (n_draft_limit > 0) {
@@ -956,9 +928,11 @@ bool llama_rn_context_completion::refillMTPTokens() {
             spec_draft.resize(n_draft_limit);
         }
 
-        common_memory memory;
-        memory.init(spec_ctx.get());
-        memory.seq_rm(seq_id, spec_n_past, -1);
+        if (spec_ctx != nullptr) {
+            common_memory memory;
+            memory.init(spec_ctx.get());
+            memory.seq_rm(seq_id, spec_n_past, -1);
+        }
     }
 
     const size_t n_draft = spec_draft.size();

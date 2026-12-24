@@ -11,9 +11,29 @@ export type NativeSpeculativeType =
    */
   | 'draft-simple'
   /**
-   * Alias for draft-mtp.
+   * Draft heads trained for one target model; each needs its draft file.
+   * draft-dflash runs every DFlash-family file (DFlash, DFlash2, DSpark, LiliCorr).
+   */
+  | 'draft-eagle3'
+  | 'draft-dflash'
+  | 'draft-dspark'
+  | 'draft-dflash2'
+  | 'draft-lilicorr'
+  /**
+   * Drafts from text already in the conversation; no second model.
+   */
+  | 'ngram-simple'
+  | 'ngram-map-k'
+  | 'ngram-map-k4v'
+  | 'ngram-mod'
+  | 'ngram-cache'
+  /**
+   * Aliases for draft-mtp, draft-eagle3, draft-dflash and ngram-cache.
    */
   | 'mtp'
+  | 'eagle3'
+  | 'dflash'
+  | 'ngram'
 
 export type NativeSpeculativeParams = {
   enabled?: boolean
@@ -27,7 +47,7 @@ export type NativeSpeculativeParams = {
     /**
      * Optional separate draft model path for MTP/speculative decoding.
      * When omitted, MTP uses the loaded target model's embedded draft layers.
-     * Required for draft-simple.
+     * Required for draft-simple, draft-eagle3 and the draft-dflash family.
      */
     model?: string
     path?: string

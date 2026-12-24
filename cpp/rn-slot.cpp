@@ -333,16 +333,8 @@ completion_token_output llama_rn_slot::get_next_token() {
 }
 
 bool llama_rn_slot::should_use_mtp() const {
-    if (params == nullptr || params->speculative.draft.n_max <= 0) {
-        return false;
-    }
-
-    // Classic standalone draft models (draft-simple) run through the same
-    // draft/process/accept cycle as MTP; the gate only knew MTP before, which silently
-    // disabled speculation for draft-simple in queued completions.
-    const auto & types = params->speculative.types;
-    return std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != types.end() ||
-           std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE) != types.end();
+    // Every speculation type (draft heads, a draft model, n-gram) runs the same cycle.
+    return params != nullptr && speculative_enabled(params->speculative);
 }
 
 void llama_rn_slot::reset_speculative() {
@@ -387,30 +379,7 @@ void llama_rn_slot::init_mtp() {
         throw std::runtime_error("speculative decoding for queued completions does not support prompt state load/save");
     }
 
-    const auto n_mtp = params->speculative.draft.n_max;
-    // Rollback (rs) sequences are only allocated for MTP-style drafts (see
-    // common_params_speculative::need_n_rs_seq), not for draft-simple.
-    const bool is_mtp = std::find(
-        params->speculative.types.begin(), params->speculative.types.end(),
-        COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params->speculative.types.end();
-    if (is_mtp &&
-        (llama_model_is_recurrent(parent_ctx->model) || llama_model_is_hybrid(parent_ctx->model)) &&
-        llama_n_rs_seq(parent_ctx->ctx) < (uint32_t) n_mtp) {
-        throw std::runtime_error(
-            "MTP for recurrent or hybrid models must be enabled when loading the model "
-            "with speculative.type='draft-mtp' and speculative.n_max/spec_draft_n_max set");
-    }
-
-    // Rejected drafts are removed with seq_rm on the target and the draft context, which
-    // recurrent/hybrid memory can only do through rs sequences, so such a draft-simple
-    // pair would abort on the first rejection.
-    if (!is_mtp) {
-        const llama_model * model_dft = parent_ctx->getMTPDraftModel();
-        if (llama_model_is_recurrent(parent_ctx->model) || llama_model_is_hybrid(parent_ctx->model) ||
-            llama_model_is_recurrent(model_dft) || llama_model_is_hybrid(model_dft)) {
-            throw std::runtime_error("draft-simple does not support recurrent or hybrid models yet");
-        }
-    }
+    check_speculative_rollback(*parent_ctx, params->speculative);
 
     reset_speculative();
 
@@ -420,7 +389,7 @@ void llama_rn_slot::init_mtp() {
         spec_is_shared = true;
     } else {
         spec_ctx = parent_ctx->createMTPDraftContext(*params);
-        if (spec_ctx == nullptr) {
+        if (spec_ctx == nullptr && speculative_uses_draft_context(params->speculative)) {
             throw std::runtime_error("failed to create draft context");
         }
 
@@ -513,16 +482,17 @@ bool llama_rn_slot::refill_mtp_tokens() {
 
     spec_draft.clear();
 
+    const int32_t n_draft_max = speculative_draft_limit(*parent_ctx, spec);
     const int32_t remaining = n_remaining < 0
         ? std::numeric_limits<int32_t>::max()
         : n_remaining;
     const int32_t n_draft_remaining = remaining == std::numeric_limits<int32_t>::max()
-        ? params->speculative.draft.n_max
+        ? n_draft_max
         : std::max<int32_t>(0, remaining - 1);
     const int32_t n_draft_ctx = std::max<int32_t>(0, n_ctx - (int32_t) spec_n_past - 1);
     const int32_t n_draft_batch = std::max<int32_t>(0, llama_n_batch(parent_ctx->ctx) - 1);
     const int32_t n_draft_limit = std::min<int32_t>(
-        params->speculative.draft.n_max,
+        n_draft_max,
         std::min<int32_t>(n_draft_remaining, std::min<int32_t>(n_draft_ctx, n_draft_batch)));
 
     if (n_draft_limit > 0) {
@@ -540,9 +510,11 @@ bool llama_rn_slot::refill_mtp_tokens() {
             spec_draft.resize(n_draft_limit);
         }
 
-        common_memory memory;
-        memory.init(spec_ctx);
-        memory.seq_rm(seq_id, spec_n_past, -1);
+        if (spec_ctx != nullptr) {
+            common_memory memory;
+            memory.init(spec_ctx);
+            memory.seq_rm(seq_id, spec_n_past, -1);
+        }
     }
 
     const size_t n_draft = spec_draft.size();

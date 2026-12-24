@@ -732,6 +732,94 @@ bool test_draft_simple_completion() {
     }
 }
 
+// n-gram drafts come from the conversation itself: no draft file or context, and greedy
+// output must match plain decoding exactly.
+bool test_ngram_completion() {
+    const std::string prompt = "one two three four one two three four one two three four one two";
+    try {
+        llama_rn_context ref;
+        if (!setup_completion_context(ref)) return false;
+        ref.params.sampling.temp = 0.0f;
+        std::vector<llama_token> expected;
+        run_classic_completion(ref, prompt, 64, &expected);
+
+        for (const auto type : { COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE, COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K,
+                                 COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V, COMMON_SPECULATIVE_TYPE_NGRAM_MOD,
+                                 COMMON_SPECULATIVE_TYPE_NGRAM_CACHE }) {
+            llama_rn_context ctx;
+            if (!setup_completion_context(ctx)) return false;
+            ctx.params.sampling.temp = 0.0f;
+            ctx.params.speculative.types = { type };
+            std::vector<llama_token> got;
+            run_classic_completion(ctx, prompt, 64, &got);
+            std::cout << "[" << common_speculative_type_to_str(type) << " drafted "
+                      << ctx.completion->num_draft_tokens << ", accepted "
+                      << ctx.completion->num_draft_tokens_accepted << "] ";
+            if (expected.empty() || got != expected) {
+                std::cout << "output differs from plain decoding" << std::endl;
+                return false;
+            }
+        }
+        return true;
+    } catch (const std::exception& e) {
+        std::cout << "Exception: " << e.what() << std::endl;
+        return false;
+    }
+}
+
+// A draft head on a real model pair: set LLAMA_RN_SPEC_TARGET, LLAMA_RN_SPEC_TYPE and (for a
+// separate head file) LLAMA_RN_SPEC_DRAFT. Two turns, so prompt reuse is covered too.
+bool test_draft_head_completion() {
+    const char * target = std::getenv("LLAMA_RN_SPEC_TARGET");
+    const char * type   = std::getenv("LLAMA_RN_SPEC_TYPE");
+    const char * draft  = std::getenv("LLAMA_RN_SPEC_DRAFT");
+    if (target == nullptr || type == nullptr) {
+        std::cout << "[SKIP: set LLAMA_RN_SPEC_TARGET and LLAMA_RN_SPEC_TYPE] ";
+        return true;
+    }
+    try {
+        const std::string turn1 = "The planets of the solar system in order are Mercury, Venus,";
+        const std::string turn2 = turn1 + " Earth, Mars. The largest of these planets is";
+        std::vector<llama_token> expected, got;
+        for (const bool speculate : { false, true }) {
+            llama_rn_context ctx;
+            common_params params;
+            params.model.path = target;
+            params.n_ctx = 1024;
+            params.n_batch = 256;
+            params.cpuparams.n_threads = 16;
+            params.n_gpu_layers = 0;
+            params.n_predict = -1;
+            params.sampling.temp = 0.0f;
+            if (speculate) {
+                params.speculative.types = common_speculative_types_from_names({ type });
+                params.speculative.draft.n_max = 4;
+                if (draft != nullptr) params.speculative.draft.mparams.path = draft;
+            }
+            if (!ctx.loadModel(params)) return false;
+            if (ctx.completion == nullptr) ctx.completion = new llama_rn_context_completion(&ctx);
+            for (const auto & prompt : { turn1, turn2 }) {
+                std::vector<llama_token> tokens;
+                const int64_t t0 = ggml_time_us();
+                run_classic_completion(ctx, prompt, 48, &tokens);
+                std::cout << "[" << (speculate ? type : "plain") << " " << tokens.size() << " tokens in "
+                          << (ggml_time_us() - t0) / 1000 << " ms, drafted " << ctx.completion->num_draft_tokens
+                          << ", accepted " << ctx.completion->num_draft_tokens_accepted << "] ";
+                if (speculate && ctx.completion->num_draft_tokens_accepted == 0) return false;
+                auto & all = speculate ? got : expected;
+                all.insert(all.end(), tokens.begin(), tokens.end());
+            }
+        }
+        size_t same = 0;
+        while (same < std::min(got.size(), expected.size()) && got[same] == expected[same]) ++same;
+        std::cout << "[same first " << same << " of " << expected.size() << " tokens] ";
+        return true;
+    } catch (const std::exception& e) {
+        std::cout << "Exception: " << e.what() << std::endl;
+        return false;
+    }
+}
+
 // draft-simple cannot roll back recurrent/hybrid memory (no rs sequences), so it must
 // fail with an error instead of aborting in seq_rm on the first rejected draft.
 bool test_draft_simple_rejects_hybrid() {
@@ -1020,6 +1108,8 @@ int main() {
     results.run_test("Graceful Context Init Failure", test_context_init_failure_is_graceful());
     results.run_test("Utility Functions", test_utilities());
     results.run_test("draft-simple Completion", test_draft_simple_completion());
+    results.run_test("n-gram Completion", test_ngram_completion());
+    results.run_test("Draft Head Completion", test_draft_head_completion());
     results.run_test("draft-simple Rejects Hybrid", test_draft_simple_rejects_hybrid());
     results.run_test("Draft Init Failure Keeps Cache Consistent", test_draft_init_failure_keeps_cache_consistent());
     results.run_test("Bench After Completion", test_bench_after_completion());

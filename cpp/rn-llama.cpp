@@ -82,6 +82,53 @@ bool has_speculative_type(const common_params_speculative &speculative, common_s
 
 } // namespace
 
+bool speculative_uses_draft_context(const common_params_speculative & speculative) {
+    return speculative.draft.n_max > 0 &&
+        std::any_of(speculative.types.begin(), speculative.types.end(), [](common_speculative_type type) {
+            switch (type) {
+                case COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE:
+                case COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3:
+                case COMMON_SPECULATIVE_TYPE_DRAFT_MTP:
+                case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH:
+                case COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK:
+                case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2:
+                case COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR:
+                    return true;
+                default:
+                    return false;
+            }
+        });
+}
+
+bool speculative_enabled(const common_params_speculative & speculative) {
+    return common_speculative_n_max(&speculative) > 0;
+}
+
+int32_t speculative_draft_limit(const llama_rn_context & rn, const common_speculative * spec) {
+    const int32_t n_max = common_speculative_n_max(spec);
+    if (llama_model_is_recurrent(rn.model) || llama_model_is_hybrid(rn.model)) {
+        return std::min<int32_t>(n_max, (int32_t) llama_n_rs_seq(rn.ctx));
+    }
+    return n_max;
+}
+
+void check_speculative_rollback(const llama_rn_context & rn, const common_params_speculative & speculative) {
+    const bool uses_draft = speculative_uses_draft_context(speculative);
+    const bool target_rs  = llama_model_is_recurrent(rn.model) || llama_model_is_hybrid(rn.model);
+    if (target_rs && llama_n_rs_seq(rn.ctx) < (uint32_t) (uses_draft ? speculative.draft.n_max : 1)) {
+        throw std::runtime_error(
+            "speculative decoding on a recurrent or hybrid model needs a draft head (MTP, EAGLE-3 or "
+            "DFlash) or n-gram, enabled when loading the model");
+    }
+    // A standalone draft model keeps its own KV cache, which recurrent/hybrid memory cannot roll back.
+    if (has_speculative_type(speculative, COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE)) {
+        const llama_model * model_dft = rn.getMTPDraftModel();
+        if (target_rs || llama_model_is_recurrent(model_dft) || llama_model_is_hybrid(model_dft)) {
+            throw std::runtime_error("draft-simple does not support recurrent or hybrid models yet");
+        }
+    }
+}
+
 size_t backend_dev_count() {
     return ggml_backend_dev_count();
 }
@@ -664,12 +711,9 @@ bool llama_rn_context::loadModel(common_params &params_)
         }
     }
 
-    // Load the draft model for embedded MTP drafts and for classic standalone draft models
-    // (draft-simple) alike. Gating this on MTP alone silently disabled speculation for
-    // draft-simple pairs: the app reported draft_tokens = 0 with no error at all.
-    if (params.speculative.has_dft() &&
-        (has_speculative_type(params.speculative, COMMON_SPECULATIVE_TYPE_DRAFT_MTP) ||
-         has_speculative_type(params.speculative, COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE))) {
+    // Load the draft file for every type that drafts with a model: a draft head (MTP, EAGLE-3,
+    // the DFlash family) or a standalone draft model.
+    if (params.speculative.has_dft() && speculative_uses_draft_context(params.speculative)) {
         const auto & draft_params = params.speculative.draft;
         common_params params_dft = params;
         params_dft.devices = draft_params.devices;
@@ -799,18 +843,19 @@ llama_model * llama_rn_context::getMTPDraftModel() const {
 
 llama_context * llama_rn_context::createMTPDraftContext(const common_params &params_for_context) const {
     llama_model * model_dft = getMTPDraftModel();
-    if (model_dft == nullptr || ctx == nullptr) {
+    if (model_dft == nullptr || ctx == nullptr ||
+        !speculative_uses_draft_context(params_for_context.speculative)) {
         return nullptr;
     }
 
     auto cparams = common_context_params_to_llama(common_base_params_to_speculative(params_for_context));
 
-    // An embedded MTP draft lives on an MTP-type context tied to the target context
-    // (ctx_other) and uses rollback sequences; a classic standalone draft model
+    // A draft head (MTP, EAGLE-3, the DFlash family) reads the target's hidden states, so its
+    // context is tied to the target context (ctx_other); a classic standalone draft model
     // (draft-simple) needs a regular, independent context with its own KV cache.
     const bool is_mtp = has_speculative_type(params_for_context.speculative, COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
     cparams.ctx_type = is_mtp ? LLAMA_CONTEXT_TYPE_MTP : LLAMA_CONTEXT_TYPE_DEFAULT;
-    if (is_mtp) {
+    if (!has_speculative_type(params_for_context.speculative, COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE)) {
         cparams.n_rs_seq = 0;
         cparams.ctx_other = ctx;
     }
