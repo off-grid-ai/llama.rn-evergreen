@@ -29580,7 +29580,12 @@ static void ggml_cl_mul_mat_q4_k_f32_adreno(ggml_backend_t backend, const ggml_t
             const char * e = std::getenv("GGML_OPENCL_Q4K_GEMV_WIDE");
             return !e || e[0] == '\0' || e[0] != '0';
         }();
-        const bool   splitk_wide = splitk_wide_env && !use_tiled && !use_q4k_o4 && !use_mc3;
+        // Only on the generations it was tuned for: on an Adreno 735 (not in the generation list, so UNKNOWN)
+        // 16 subgroups give wrong sums and then a GPU fault (m=4096 k=1024); 4 are right.
+        const bool splitk_wide_ok = backend_ctx->adreno_gen == ADRENO_GPU_GEN::A8X ||
+                                    backend_ctx->adreno_gen == ADRENO_GPU_GEN::X1E ||
+                                    backend_ctx->adreno_gen == ADRENO_GPU_GEN::X2E;
+        const bool   splitk_wide = splitk_wide_env && splitk_wide_ok && !use_tiled && !use_q4k_o4 && !use_mc3;
         size_t       nsg_y       = splitk_wide ? 16 : 4;
         // Cap the wide K-split by the kernel's real max WG. X1-class drivers cap
         // this GEMV at 768 (< 64*16 = 1024), so an uncapped lws aborts the
