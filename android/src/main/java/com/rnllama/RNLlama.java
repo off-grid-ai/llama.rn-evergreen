@@ -18,6 +18,7 @@ public class RNLlama {
   public static final String NAME = "RNLlama";
   private static final String TAG = "RNLlama";
   private static boolean libsLoaded = false;
+  private static String loadedCore = null;
 
   // Engine pack: an app-private dir holding a verified, newer librnllama*.so set
   // (core + JNI wrapper per variant, optional htp/). The app verifies and sets it
@@ -217,6 +218,12 @@ public class RNLlama {
     }
   }
 
+  /** The core library picked for this phone (rnllama_v8_2_dotprod, ...), loaded if it was not yet; null if none loads.
+   *  Other native modules (speech) link to the same one, so the app has a single ggml. */
+  public static synchronized String loadedCore(ReactApplicationContext context) {
+    return loadNative(context) ? loadedCore : null;
+  }
+
   public static synchronized boolean loadNative(ReactApplicationContext context) {
     if (libsLoaded) return true;
 
@@ -323,6 +330,7 @@ public class RNLlama {
 
       loadLibrary("rnllama");
       nativeSetLoadedLibrary(loadedLib);
+      loadedCore = loadedLib.replace("_jni", "");
       libsLoaded = true;
       nativeLibrarySource = useEnginePack ? "pack" : "bundled";
       return true;
