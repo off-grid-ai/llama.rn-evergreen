@@ -22,7 +22,19 @@ ggml-cpu/nvq2.c (AVX2, NEON dotprod, scalar), codebooks in the weight's .scale t
      [GGML_TYPE_MXFP4] = {
          .from_float               = quantize_row_mxfp4,
          .vec_dot                  = ggml_vec_dot_mxfp4_q8_0,
-@@ -1632,6 +1638,32 @@
+@@ -423,7 +429,11 @@
+         .from_float               = quantize_row_ptq1_0,
+         .vec_dot                  = ggml_vec_dot_ptq1_0_q8_0,
+         .vec_dot_type             = GGML_TYPE_Q8_0,
++#if defined (__ARM_FEATURE_MATMUL_INT8)
++        .nrows                    = 2,
++#else
+         .nrows                    = 1,
++#endif
+     },
+     [GGML_TYPE_I32] = {
+         .from_float               = (ggml_from_float_t) ggml_cpu_fp32_to_i32,
+@@ -1632,6 +1642,32 @@
  
      float tmp[16];
  
@@ -55,7 +67,7 @@ ggml-cpu/nvq2.c (AVX2, NEON dotprod, scalar), codebooks in the weight's .scale t
      for (int64_t iir1 = ir1_start; iir1 < ir1_end; iir1 += blck_1) {
          for (int64_t iir0 = ir0_start; iir0 < ir0_end; iir0 += blck_0) {
              for (int64_t ir1 = iir1; ir1 < iir1 + blck_1 && ir1 < ir1_end; ++ir1) {
-@@ -1681,7 +1713,7 @@
+@@ -1681,7 +1717,7 @@
          const struct ggml_compute_params * params,
                struct ggml_tensor * dst) {
      const struct ggml_tensor * scale = dst->src[3];
