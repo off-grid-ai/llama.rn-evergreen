@@ -1,0 +1,140 @@
+diff --color -ruN a/node_modules/whisper.rn/android/build.gradle b/node_modules/whisper.rn/android/build.gradle
+--- a/node_modules/whisper.rn/android/build.gradle
++++ b/node_modules/whisper.rn/android/build.gradle
+@@ -158,6 +158,8 @@
+   // For > 0.71, this will be replaced by `com.facebook.react:react-android:$version` by react gradle plugin
+   //noinspection GradleDynamicVersion
+   implementation "com.facebook.react:react-native:+"
++  // On phones speech runs on llama.rn's core library (see src/main/CMakeLists.txt).
++  implementation project(":llama.rn")
+ }
+ 
+ if (isNewArchitectureEnabled()) {
+diff --color -ruN a/node_modules/whisper.rn/android/src/main/CMakeLists.txt b/node_modules/whisper.rn/android/src/main/CMakeLists.txt
+--- a/node_modules/whisper.rn/android/src/main/CMakeLists.txt
++++ b/node_modules/whisper.rn/android/src/main/CMakeLists.txt
+@@ -111,11 +111,59 @@
+     # endif ()
+ endfunction()
+ 
+-build_library("rnwhisper" "generic" "")
++# Phones: no ggml of its own. One thin library per llama.rn core library, linked to that core, so chat and
++# speech run on the same ggml and the same graphics chip code. The sources lose their wsp_ prefix on the way.
++function(build_on_llama_core)
++    set(LLAMA_DIR ${CMAKE_SOURCE_DIR}/../../../../llama.rn)
++    set(CORE_LIBS ${LLAMA_DIR}/android/src/main/jniLibs/${ANDROID_ABI})
++    set(OUT ${CMAKE_BINARY_DIR}/on-llama-core)
++    set(SHARED_SOURCES "")
++    file(GLOB OWN RELATIVE ${RNWHISPER_LIB_DIR} CONFIGURE_DEPENDS
++        ${RNWHISPER_LIB_DIR}/whisper*.* ${RNWHISPER_LIB_DIR}/parakeet*.* ${RNWHISPER_LIB_DIR}/rn-whisper*.* ${RNWHISPER_LIB_DIR}/jsi/*.*)
++    foreach (f ${OWN})
++        file(READ ${RNWHISPER_LIB_DIR}/${f} TEXT_)
++        # Brackets and semicolons are special in CMake lists; quoted, the text passes through unchanged.
++        string(REPLACE "wsp_ggml" "ggml" TEXT_ "${TEXT_}")
++        string(REPLACE "WSP_GGML" "GGML" TEXT_ "${TEXT_}")
++        file(GENERATE OUTPUT ${OUT}/${f} CONTENT "${TEXT_}")
++        if (f MATCHES "\\.cpp$")
++            list(APPEND SHARED_SOURCES ${OUT}/${f})
++        endif ()
++    endforeach ()
++
++    file(GLOB CORES ${CORE_LIBS}/librnllama_v8*.so)
++    if (NOT CORES)
++        message(FATAL_ERROR "whisper.rn: no llama.rn core in ${CORE_LIBS}")
++    endif ()
++    foreach (core ${CORES})
++        get_filename_component(core_name ${core} NAME_WE)
++        string(REPLACE "librnllama" "rnwhisper" target_name ${core_name})
++        string(REPLACE "lib" "" core_link ${core_name})
++        add_library(${target_name} SHARED ${SHARED_SOURCES} ${CMAKE_SOURCE_DIR}/jni.cpp)
++        set_property(TARGET ${target_name} PROPERTY INCLUDE_DIRECTORIES
++            ${OUT} ${OUT}/jsi ${LLAMA_DIR}/vendor/llama.cpp/ggml/include ${LLAMA_DIR}/vendor/llama.cpp/ggml/src)
++        # -l, not the file: a linked .so would be packaged a second time.
++        target_link_directories(${target_name} PRIVATE ${CORE_LIBS})
++        target_link_libraries(${target_name} ${core_link} ${LOG_LIB} android fbjni::fbjni ReactAndroid::jsi ReactAndroid::reactnative)
++        target_compile_definitions(${target_name} PRIVATE _GNU_SOURCE NDEBUG GGML_USE_CPU)
++        if (core_name STREQUAL "librnllama_v8")
++            target_compile_options(${target_name} PRIVATE -march=armv8-a)
++        else ()
++            target_compile_options(${target_name} PRIVATE -march=armv8.2-a+fp16)
++        endif ()
++        target_compile_options(${target_name} PRIVATE -O3 -pthread -fvisibility=hidden -fvisibility-inlines-hidden -ffunction-sections -fdata-sections)
++        target_link_options(${target_name} PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--allow-shlib-undefined)
++    endforeach ()
++endfunction()
++
++if (${ANDROID_ABI} STREQUAL "arm64-v8a")
++    build_on_llama_core()
++else ()
++    build_library("rnwhisper" "generic" "")
++endif ()
+ 
+ if (${ANDROID_ABI} STREQUAL "arm64-v8a")
+-    build_library("rnwhisper_v8fp16_va_2" "arm" "-march=armv8.2-a+fp16")
+-    build_library("rnwhisper_v8" "arm" "-march=armv8-a")
++    # Built above, on the llama.rn core.
+ elseif (${ANDROID_ABI} STREQUAL "armeabi-v7a")
+     build_library("rnwhisper_vfpv4" "arm" "-mfpu=neon-vfpv4")
+ elseif (${ANDROID_ABI} STREQUAL "x86_64")
+diff --color -ruN a/node_modules/whisper.rn/android/src/main/java/com/rnwhisper/RNWhisper.java b/node_modules/whisper.rn/android/src/main/java/com/rnwhisper/RNWhisper.java
+--- a/node_modules/whisper.rn/android/src/main/java/com/rnwhisper/RNWhisper.java
++++ b/node_modules/whisper.rn/android/src/main/java/com/rnwhisper/RNWhisper.java
+@@ -5,10 +5,6 @@
+ 
+ import com.facebook.react.bridge.ReactApplicationContext;
+ 
+-import java.io.BufferedReader;
+-import java.io.File;
+-import java.io.FileReader;
+-import java.io.IOException;
+ 
+ public class RNWhisper {
+   public static final String NAME = "RNWhisper";
+@@ -36,20 +32,12 @@
+       return false;
+     }
+ 
+-    String cpuFeatures = getCpuFeatures();
+-    boolean hasFp16 = cpuFeatures.contains("fp16") || cpuFeatures.contains("fphp");
+-
+     try {
+       if (isArm64V8a()) {
+-        if (hasFp16 && tryLoadLibrary("rnwhisper_v8fp16_va_2")) {
+-          libsLoaded = true;
+-          return true;
+-        }
+-
+-        if (tryLoadLibrary("rnwhisper_v8")) {
+-          libsLoaded = true;
+-          return true;
+-        }
++        // Speech runs on the core library llama.rn picked for this phone, so the app has one ggml.
++        String core = com.rnllama.RNLlama.loadedCore(context);
++        libsLoaded = core != null && tryLoadLibrary(core.replace("rnllama", "rnwhisper"));
++        return libsLoaded;
+       } else if (isArmeabiV7a()) {
+         if (tryLoadLibrary("rnwhisper_vfpv4")) {
+           libsLoaded = true;
+@@ -87,22 +75,4 @@
+     return Build.SUPPORTED_ABIS.length > 0
+       && Build.SUPPORTED_ABIS[0].equals("x86_64");
+   }
+-
+-  private static String getCpuFeatures() {
+-    File file = new File("/proc/cpuinfo");
+-    StringBuilder builder = new StringBuilder();
+-    try (BufferedReader bufferedReader = new BufferedReader(new FileReader(file))) {
+-      String line;
+-      while ((line = bufferedReader.readLine()) != null) {
+-        if (line.startsWith("Features")) {
+-          builder.append(line);
+-          break;
+-        }
+-      }
+-      return builder.toString();
+-    } catch (IOException error) {
+-      Log.w(TAG, "Couldn't read /proc/cpuinfo", error);
+-      return "";
+-    }
+-  }
+ }
