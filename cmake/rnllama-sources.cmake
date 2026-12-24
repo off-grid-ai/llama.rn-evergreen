@@ -36,7 +36,7 @@ set(RNLLAMA_INCLUDE_DIRS
     ${_llama}                                   # llama-impl.h, llama-model.h
     ${_ggml}/ggml-cpu                           # ggml-cpu/amx includes its siblings bare
     ${_mtmd}
-    ${_vendor}                                  # nlohmann/, hash/, miniaudio/, stb/
+    ${_vendor}                                  # nlohmann/, hash/, miniaudio/, wuffs/
     ${_vendor}/hash                             # sha256.c includes rotate-bits/ bare
     ${_codec}/include
     ${_codec}/common
@@ -108,7 +108,11 @@ file(GLOB RNLLAMA_MTMD_SOURCES   CONFIGURE_DEPENDS ${_mtmd}/*.cpp ${_mtmd}/model
 set(RNLLAMA_VENDOR_SOURCES
     ${_vendor}/hash/hash.cpp
     ${_vendor}/hash/sha256/sha256.c
+    # mtmd decodes images with wuffs (upstream replaced stb)
+    ${_vendor}/wuffs/wuffs-image.c
+    ${_vendor}/wuffs/wuffs-v0.4-impl.c
 )
+set_source_files_properties(${_vendor}/wuffs/wuffs-v0.4-impl.c PROPERTIES COMPILE_OPTIONS -w)
 
 # --- codec.cpp ----------------------------------------------------------------
 file(GLOB RNLLAMA_CODEC_SOURCES CONFIGURE_DEPENDS
