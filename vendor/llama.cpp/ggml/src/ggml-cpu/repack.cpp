@@ -11,7 +11,9 @@
 
 #include "arch-fallback.h"
 
+#include <algorithm>
 #include <cmath>
+#include <type_traits>
 #include <cstring>
 #include <cassert>
 #include <cstdio>  // for GGML_ASSERT
@@ -2509,6 +2511,113 @@ void ggml_gemm_q8_0_4x8_q8_0_generic(int                        n,
     }
 }
 
+// Decode one row of a PTQ1_0 x4 block to 128 values in {-1, 0, 1}.
+static void ggml_ptq1_0x4_decode_row(const block_ptq1_0x4 & b, int row, int8_t * out) {
+    for (int e = 0; e < QK_PTQ1_0; e++) {
+        out[e] = (int8_t) ((b.qs[row][e % 32] >> (2 * (e / 32))) & 3) - 1;
+    }
+}
+
+static void ggml_gemv_ptq1_0_generic(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, int nc) {
+    const int nb = n / QK_PTQ1_0;
+    const block_q8_0 * a = (const block_q8_0 *) vy;
+    for (int x = 0; x < nc / 4; x++) {
+        const block_ptq1_0x4 * b = (const block_ptq1_0x4 *) vx + x * nb;
+        float sumf[4] = { 0 };
+        for (int l = 0; l < nb; l++) {
+            for (int j = 0; j < 4; j++) {
+                int8_t w[QK_PTQ1_0];
+                ggml_ptq1_0x4_decode_row(b[l], j, w);
+                float sumb = 0;
+                for (int k = 0; k < 4; k++) {
+                    int sumi = 0;
+                    for (int i = 0; i < QK8_0; i++) { sumi += w[k * QK8_0 + i] * a[4 * l + k].qs[i]; }
+                    sumb += sumi * GGML_CPU_FP16_TO_FP32(a[4 * l + k].d);
+                }
+                sumf[j] += sumb * GGML_CPU_FP16_TO_FP32(b[l].d[j]);
+            }
+        }
+        for (int j = 0; j < 4; j++) { s[x * 4 + j] = sumf[j]; }
+    }
+}
+
+static void ggml_gemm_ptq1_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, int nr, int nc, int blocklen) {
+    const int nb = n / QK_PTQ1_0;
+    for (int x = 0; x < nc / 4; x++) {
+        const block_ptq1_0x4 * b = (const block_ptq1_0x4 *) vx + x * nb;
+        for (int y = 0; y < nr / 4; y++) {
+            const block_q8_0x4 * a = (const block_q8_0x4 *) vy + y * 4 * nb;
+            float sumf[4][4] = { { 0 } };
+            for (int l = 0; l < nb; l++) {
+                for (int j = 0; j < 4; j++) {
+                    int8_t w[QK_PTQ1_0];
+                    ggml_ptq1_0x4_decode_row(b[l], j, w);
+                    for (int m = 0; m < 4; m++) {
+                        float sumb = 0;
+                        for (int k = 0; k < 4; k++) {
+                            int sumi = 0;
+                            for (int i = 0; i < QK8_0; i++) {
+                                sumi += w[k * QK8_0 + i] * a[4 * l + k].qs[(i / blocklen * 4 + m) * blocklen + i % blocklen];
+                            }
+                            sumb += sumi * GGML_CPU_FP16_TO_FP32(a[4 * l + k].d[m]);
+                        }
+                        sumf[m][j] += sumb * GGML_CPU_FP16_TO_FP32(b[l].d[j]);
+                    }
+                }
+            }
+            for (int m = 0; m < 4; m++) {
+                for (int j = 0; j < 4; j++) { s[(y * 4 + m) * bs + x * 4 + j] = sumf[m][j]; }
+            }
+        }
+    }
+}
+
+void ggml_gemv_ptq1_0_4x4_q8_0_generic(int                        n,
+                                       float * GGML_RESTRICT      s,
+                                       size_t                     bs,
+                                       const void * GGML_RESTRICT vx,
+                                       const void * GGML_RESTRICT vy,
+                                       int                        nr,
+                                       int                        nc) {
+    ggml_gemv_ptq1_0_generic(n, s, vx, vy, nc);
+
+    UNUSED(bs);
+    UNUSED(nr);
+}
+
+void ggml_gemv_ptq1_0_4x8_q8_0_generic(int                        n,
+                                       float * GGML_RESTRICT      s,
+                                       size_t                     bs,
+                                       const void * GGML_RESTRICT vx,
+                                       const void * GGML_RESTRICT vy,
+                                       int                        nr,
+                                       int                        nc) {
+    ggml_gemv_ptq1_0_generic(n, s, vx, vy, nc);
+
+    UNUSED(bs);
+    UNUSED(nr);
+}
+
+void ggml_gemm_ptq1_0_4x4_q8_0_generic(int                        n,
+                                       float * GGML_RESTRICT      s,
+                                       size_t                     bs,
+                                       const void * GGML_RESTRICT vx,
+                                       const void * GGML_RESTRICT vy,
+                                       int                        nr,
+                                       int                        nc) {
+    ggml_gemm_ptq1_0_generic(n, s, bs, vx, vy, nr, nc, 4);
+}
+
+void ggml_gemm_ptq1_0_4x8_q8_0_generic(int                        n,
+                                       float * GGML_RESTRICT      s,
+                                       size_t                     bs,
+                                       const void * GGML_RESTRICT vx,
+                                       const void * GGML_RESTRICT vy,
+                                       int                        nr,
+                                       int                        nc) {
+    ggml_gemm_ptq1_0_generic(n, s, bs, vx, vy, nr, nc, 8);
+}
+
 void ggml_gemm_q1_0_4x4_q8_0_generic(int                        n,
                                      float * GGML_RESTRICT      s,
                                      size_t                     bs,
@@ -3849,6 +3958,51 @@ static int repack_q8_0_to_q8_0_4_bl(struct ggml_tensor *       t,
     return 0;
 }
 
+// Trits 0, 1, 2 of a PTQ1_0 block in element order, as in ggml_vec_dot_ptq1_0_q8_0_generic.
+static void ptq1_0_trits(const block_ptq1_0 & b, uint8_t * out) {
+    static const uint8_t pow3[5] = { 1, 3, 9, 27, 81 };
+    const auto trit = [](uint8_t q, uint8_t p) { return (uint8_t) (((uint16_t) (uint8_t) (q * p) * 3) >> 8); };
+    for (int t = 0; t < 5; t++) {
+        for (int i = 0; i < 16; i++) { out[t * 16 + i]     = trit(b.qs[i],      pow3[t]); }
+        for (int i = 0; i < 8;  i++) { out[80 + t * 8 + i] = trit(b.qs[16 + i], pow3[t]); }
+    }
+    for (int t = 0; t < 4; t++) {
+        for (int i = 0; i < 2; i++) { out[120 + t * 2 + i] = trit(b.qh[i], pow3[t]); }
+    }
+}
+
+static int repack_ptq1_0_to_ptq1_0_4(struct ggml_tensor * t, const void * GGML_RESTRICT data, size_t data_size) {
+    GGML_ASSERT(t->type == GGML_TYPE_PTQ1_0);
+
+    const int64_t nrow    = ggml_nrows(t);
+    const int64_t nblocks = t->ne[0] / QK_PTQ1_0;
+    GGML_ASSERT(data_size == nrow * nblocks * sizeof(block_ptq1_0));
+
+    if (t->ne[1] % 4 != 0) {
+        return -1;
+    }
+
+    block_ptq1_0x4 *     dst = (block_ptq1_0x4 *) t->data;
+    const block_ptq1_0 * src = (const block_ptq1_0 *) data;
+    for (int64_t b = 0; b < nrow; b += 4) {
+        for (int64_t x = 0; x < nblocks; x++, dst++) {
+            for (int i = 0; i < 4; i++) {
+                const block_ptq1_0 & in = src[x + i * nblocks];
+                dst->d[i] = in.d;
+                uint8_t trits[QK_PTQ1_0];
+                ptq1_0_trits(in, trits);
+                for (int e = 0; e < 32; e++) {
+                    dst->qs[i][e] = trits[e] | (trits[32 + e] << 2) | (trits[64 + e] << 4) | (trits[96 + e] << 6);
+                }
+            }
+        }
+        src += 4 * nblocks;
+    }
+    return 0;
+
+    GGML_UNUSED(data_size);
+}
+
 static int repack_q1_0_to_q1_0_4_bl(struct ggml_tensor *       t,
                                     int                        interleave_block,
                                     const void * GGML_RESTRICT data,
@@ -4241,8 +4395,16 @@ template <> int repack<block_q1_0, 4, 4>(struct ggml_tensor * t, const void * da
     return repack_q1_0_to_q1_0_4_bl(t, 4, data, data_size);
 }
 
+template <> int repack<block_ptq1_0, 4, 4>(struct ggml_tensor * t, const void * data, size_t data_size) {
+    return repack_ptq1_0_to_ptq1_0_4(t, data, data_size);
+}
+
 template <> int repack<block_q1_0, 8, 4>(struct ggml_tensor * t, const void * data, size_t data_size) {
     return repack_q1_0_to_q1_0_4_bl(t, 8, data, data_size);
+}
+
+template <> int repack<block_ptq1_0, 8, 4>(struct ggml_tensor * t, const void * data, size_t data_size) {
+    return repack_ptq1_0_to_ptq1_0_4(t, data, data_size);
 }
 
 template <> int repack<block_q4_0, 4, 4>(struct ggml_tensor * t, const void * data, size_t data_size) {
@@ -4344,8 +4506,16 @@ template <> void gemv<block_q1_0, 4, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t
     ggml_gemv_q1_0_4x4_q8_0(n, s, bs, vx, vy, nr, nc);
 }
 
+template <> void gemv<block_ptq1_0, 4, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
+    ggml_gemv_ptq1_0_4x4_q8_0(n, s, bs, vx, vy, nr, nc);
+}
+
 template <> void gemv<block_q1_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
     ggml_gemv_q1_0_4x8_q8_0(n, s, bs, vx, vy, nr, nc);
+}
+
+template <> void gemv<block_ptq1_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
+    ggml_gemv_ptq1_0_4x8_q8_0(n, s, bs, vx, vy, nr, nc);
 }
 
 template <> void gemv<block_q4_0, 4, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
@@ -4449,8 +4619,16 @@ template <> void gemm<block_q1_0, 4, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t
     ggml_gemm_q1_0_4x4_q8_0(n, s, bs, vx, vy, nr, nc);
 }
 
+template <> void gemm<block_ptq1_0, 4, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
+    ggml_gemm_ptq1_0_4x4_q8_0(n, s, bs, vx, vy, nr, nc);
+}
+
 template <> void gemm<block_q1_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
     ggml_gemm_q1_0_4x8_q8_0(n, s, bs, vx, vy, nr, nc);
+}
+
+template <> void gemm<block_ptq1_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
+    ggml_gemm_ptq1_0_4x8_q8_0(n, s, bs, vx, vy, nr, nc);
 }
 
 template <> void gemm<block_q4_0, 4, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
@@ -4548,10 +4726,23 @@ template <> void gemm<block_q2_K, 1, 16, GGML_TYPE_Q8_K>(int n, float * s, size_
 
 class tensor_traits_base : public ggml::cpu::tensor_traits {
   public:
+    // bytes of the repacked tensor, when they differ from ggml_nbytes
+    virtual size_t alloc_size(const struct ggml_tensor * t) const { return ggml_nbytes(t); }
     virtual int repack(struct ggml_tensor * t, const void * data, size_t data_size) = 0;
 };
 
 template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PARAM_TYPE> class tensor_traits : public tensor_traits_base {
+    // PTQ1_0 rows grow when unpacked to 2 bits; every other type keeps its row size.
+    static size_t row_stride(const struct ggml_tensor * t) {
+        if constexpr (std::is_same_v<BLOC_TYPE, block_ptq1_0>) {
+            return t->ne[0] / QK_PTQ1_0 * (sizeof(block_ptq1_0x4) / 4);
+        }
+        return t->nb[1];
+    }
+
+    size_t alloc_size(const struct ggml_tensor * t) const override {
+        return std::max(ggml_nbytes(t), row_stride(t) * (size_t) ggml_nrows(t));
+    }
 
     bool work_size(int /* n_threads */, const struct ggml_tensor * op, size_t & size) override {
         // not realy a GGML_TYPE_Q8_0 but same size.
@@ -4624,7 +4815,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         const int64_t i1 = i11;
         const int64_t i2 = i12;
 
-        const char * src0_ptr = (const char *) src0->data + i02 * nb02;
+        const size_t row0 = row_stride(src0);
+        const char * src0_ptr = (const char *) src0->data + i02 * row0 * ne01;
         const char * src1_ptr = (const char *) params->wdata + (i11 + i12 * ne11) * src1_col_stride;
         char *       dst_ptr  = ((char *) dst->data + (i1 * nb1 + i2 * nb2));
 
@@ -4636,12 +4828,12 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         // If there are more than three rows in src1, use gemm; otherwise, use gemv.
         if (nrows > 3) {
             gemm<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(ne00, (float *) (dst_ptr) + src0_start, nb1 / nb0,
-                                                             src0_ptr + src0_start * nb01, src1_ptr,
+                                                             src0_ptr + src0_start * row0, src1_ptr,
                                                              nrows - (nrows % 4), ncols);
         }
         for (int iter = nrows - (nrows % 4); iter < nrows; iter++) {
             gemv<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(ne00, (float *) (dst_ptr + (iter * nb1)) + src0_start,
-                                                             ne01, src0_ptr + src0_start * nb01,
+                                                             ne01, src0_ptr + src0_start * row0,
                                                              src1_ptr + (src1_col_stride * iter), 1 /* nrows */, ncols);
         }
     }
@@ -4877,7 +5069,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                 continue;
             }
 
-            const auto * src0_cur = (const char *) src0->data + cur_a*nb02;
+            const size_t row0 = row_stride(src0);
+            const auto * src0_cur = (const char *) src0->data + cur_a * row0 * ne01;
 
             //const int64_t nr0 = ne01; // src0 rows
             const int64_t nr1 = cne1; // src1 rows
@@ -4911,7 +5104,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
 
                 gemv<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(
                     ne00, (float *) ((char *) dst->data + (i1 * nb1 + i2 * nb2)) + src0_cur_start, ne01,
-                    src0_cur + src0_cur_start * nb01, src1_col, 1, src0_cur_end - src0_cur_start);
+                    src0_cur + src0_cur_start * row0, src1_col, 1, src0_cur_end - src0_cur_start);
             }
         }
 #undef MMID_MATRIX_ROW
@@ -4929,7 +5122,9 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
 static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
     // instance for Q1_0
     static const ggml::cpu::repack::tensor_traits<block_q1_0, 4, 4, GGML_TYPE_Q8_0> q1_0_4x4_q8_0;
+    static const ggml::cpu::repack::tensor_traits<block_ptq1_0, 4, 4, GGML_TYPE_Q8_0> ptq1_0_4x4_q8_0;
     static const ggml::cpu::repack::tensor_traits<block_q1_0, 8, 4, GGML_TYPE_Q8_0> q1_0_4x8_q8_0;
+    static const ggml::cpu::repack::tensor_traits<block_ptq1_0, 8, 4, GGML_TYPE_Q8_0> ptq1_0_4x8_q8_0;
 
     // instance for Q4
     static const ggml::cpu::repack::tensor_traits<block_q4_0, 4, 4, GGML_TYPE_Q8_0> q4_0_4x4_q8_0;
@@ -4975,7 +5170,14 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
     static const ggml::cpu::repack::tensor_traits<block_q2_K, 1, 16, GGML_TYPE_Q8_K> q2_K_16x1_q8_K;
 #endif
 
-    if (cur->type == GGML_TYPE_Q4_0) {
+    if (cur->type == GGML_TYPE_PTQ1_0) {
+        if (ggml_cpu_has_neon() && ggml_cpu_has_matmul_int8() && cur->ne[1] % 4 == 0) {
+            return &ptq1_0_4x8_q8_0;
+        }
+        if (ggml_cpu_has_neon() && ggml_cpu_has_dotprod() && cur->ne[1] % 4 == 0) {
+            return &ptq1_0_4x4_q8_0;
+        }
+    } else if (cur->type == GGML_TYPE_Q4_0) {
         if (ggml_cpu_has_avx2() || (ggml_cpu_has_sve() && ggml_cpu_has_matmul_int8() && ggml_cpu_get_sve_cnt() == QK8_0)) {
             if (cur->ne[1] % 8 == 0) {
                 return &q4_0_8x8_q8_0;
@@ -5202,6 +5404,13 @@ static ggml_backend_buffer_t ggml_backend_cpu_repack_buffer_type_alloc_buffer(gg
     return buffer;
 }
 
+static size_t ggml_backend_cpu_repack_buffer_type_get_alloc_size(ggml_backend_buffer_type_t buft, const struct ggml_tensor * tensor) {
+    const auto * traits = (const ggml::cpu::repack::tensor_traits_base *) ggml_repack_get_optimal_repack_type(tensor);
+    return traits ? traits->alloc_size(tensor) : ggml_nbytes(tensor);
+
+    GGML_UNUSED(buft);
+}
+
 static size_t ggml_backend_cpu_repack_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
     return TENSOR_ALIGNMENT;
 
@@ -5265,7 +5474,7 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
                            /* .alloc_buffer_n       = */ nullptr,
                            /* .get_alignment        = */ ggml_backend_cpu_repack_buffer_type_get_alignment,
                            /* .get_max_size         = */ nullptr,  // defaults to SIZE_MAX
-                           /* .get_alloc_size       = */ nullptr,  // defaults to ggml_nbytes
+                           /* .get_alloc_size       = */ ggml_backend_cpu_repack_buffer_type_get_alloc_size,
                            /* .get_alloc_size_n     = */ NULL,
                            /* .is_host              = */ nullptr,
                            },
