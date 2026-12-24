@@ -260,7 +260,8 @@ extern "C" {
         GGML_TYPE_Q1_0    = 41,
         GGML_TYPE_Q2_0    = 42,
         GGML_TYPE_F8_E4M3 = 43,
-        GGML_TYPE_NVQ2    = 44, // Off Grid AI NVQ2: 2-dim vector codes, 4-bit, per-expert codebooks in the weight's .scale (int8 [512, n_expert])
+        GGML_TYPE_F8_E5M2 = 44,
+        GGML_TYPE_NVQ2    = 142, // Off Grid AI NVQ2: 2-dim vector codes, 4-bit, per-expert codebooks in the weight's .scale (int8 [512, n_expert])
         GGML_TYPE_PTQ1_0  = 143, // ternary, group 128
         GGML_TYPE_COUNT   = 144,
     };
@@ -476,6 +477,7 @@ extern "C" {
         GGML_GLU_OP_GEGLU_ERF,
         GGML_GLU_OP_GEGLU_QUICK,
         GGML_GLU_OP_SWIGLU_CLAMP,
+        GGML_GLU_OP_SITU,
 
         GGML_GLU_OP_COUNT,
     };

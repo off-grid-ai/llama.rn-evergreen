@@ -7,6 +7,7 @@
 #include "ggml.h"
 #include "rope.cuh"
 
+
 struct rope_corr_dims {
     float v[2];
 };

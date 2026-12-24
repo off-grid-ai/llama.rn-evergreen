@@ -380,7 +380,9 @@ static bool ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
     const int cc = ggml_cuda_info().devices[ctx.device].cc;
     const ggml_prec prec = ggml_prec_get_acc(dst);
     ggml_type compute_type = src0->type;
-    if (ggml_is_quantized(compute_type) || ggml_needs_scale(compute_type)) {
+    if (compute_type == GGML_TYPE_F8_E5M2) {
+        compute_type = bf16_mma_hardware_available(cc) ? GGML_TYPE_BF16 : GGML_TYPE_F32;
+    } else if (ggml_is_quantized(compute_type) || ggml_needs_scale(compute_type)) {
         compute_type = fast_fp16_hardware_available(cc) ? GGML_TYPE_F16 : GGML_TYPE_F32;
         if (ggml_cuda_info().devices[ctx.device].prefer_fp32_acc) {
             compute_type = GGML_TYPE_BF16;
@@ -562,6 +564,9 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         if (ggml_cuda_mul_mat_fp8(ctx, src0, src1, dst, weight_scale)) {
             return weight_scale != nullptr;
         }
+    }
+    if (ggml_cuda_should_use_fp8_matmul(ctx, src0, src1, dst) && ggml_cuda_mul_mat_fp8_per_batch(ctx, src0, src1, dst)) {
+        return false;
     }
     return ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
 }

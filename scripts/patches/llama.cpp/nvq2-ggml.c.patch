@@ -1,4 +1,4 @@
-OGAI-E NVQ2: Off Grid AI's 2-bit vector-quantized expert format as ggml type 44, CPU kernels in
+OGAI-E NVQ2: Off Grid AI's 2-bit vector-quantized expert format as ggml type 142, CPU kernels in
 ggml-cpu/nvq2.c (AVX2, NEON dotprod, scalar), codebooks in the weight's .scale tensor.
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c

@@ -1,16 +1,16 @@
-OGAI-E NVQ2: Off Grid AI's 2-bit vector-quantized expert format as ggml type 44, CPU kernels in
+OGAI-E NVQ2: Off Grid AI's 2-bit vector-quantized expert format as ggml type 142, CPU kernels in
 ggml-cpu/nvq2.c (AVX2, NEON dotprod, scalar), codebooks in the weight's .scale tensor.
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
-@@ -260,6 +260,7 @@
-         GGML_TYPE_Q1_0    = 41,
+@@ -261,6 +261,7 @@
          GGML_TYPE_Q2_0    = 42,
          GGML_TYPE_F8_E4M3 = 43,
-+        GGML_TYPE_NVQ2    = 44, // Off Grid AI NVQ2: 2-dim vector codes, 4-bit, per-expert codebooks in the weight's .scale (int8 [512, n_expert])
+         GGML_TYPE_F8_E5M2 = 44,
++        GGML_TYPE_NVQ2    = 142, // Off Grid AI NVQ2: 2-dim vector codes, 4-bit, per-expert codebooks in the weight's .scale (int8 [512, n_expert])
          GGML_TYPE_PTQ1_0  = 143, // ternary, group 128
          GGML_TYPE_COUNT   = 144,
      };
-@@ -610,6 +611,7 @@
+@@ -612,6 +613,7 @@
  
      GGML_API bool    ggml_is_quantized(enum ggml_type type);
      GGML_API bool    ggml_needs_scale(enum ggml_type type);

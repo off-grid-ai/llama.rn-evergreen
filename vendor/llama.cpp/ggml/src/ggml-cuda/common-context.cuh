@@ -276,12 +276,16 @@ struct ggml_backend_cuda_context {
     }
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 11080
-    cublasLtHandle_t cublaslt_handle() {
+    cublasLtHandle_t cublaslt_handle(int device) {
         if (cublaslt_handles[device] == nullptr) {
             ggml_cuda_set_device(device);
             CUBLAS_CHECK(cublasLtCreate(&cublaslt_handles[device]));
         }
         return cublaslt_handles[device];
+    }
+
+    cublasLtHandle_t cublaslt_handle() {
+        return cublaslt_handle(device);
     }
 #endif
 

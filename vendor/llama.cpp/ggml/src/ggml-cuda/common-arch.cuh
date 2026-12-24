@@ -110,6 +110,14 @@ static constexpr bool blackwell_mma_available(const int cc) {
            ggml_cuda_highest_compiled_arch(cc) < GGML_CUDA_CC_RUBIN;
 }
 
+// Architectures validated for the cuBLAS/hipBLAS i8xi8 -> i32 GEMM route.
+// Do not widen this set without correctness evidence on the target architecture.
+static constexpr bool ggml_cuda_i8_blas_available(const int cc) {
+    return turing_mma_available(cc) || GGML_CUDA_CC_IS_CDNA(cc) ||
+           GGML_CUDA_CC_IS_RDNA2(cc) || GGML_CUDA_CC_IS_RDNA3(cc) ||
+           GGML_CUDA_CC_IS_RDNA4(cc);
+}
+
 static bool fp8_mma_hardware_available(const int cc) {
     return GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_ADA_LOVELACE && cc < GGML_CUDA_CC_RUBIN;
 }

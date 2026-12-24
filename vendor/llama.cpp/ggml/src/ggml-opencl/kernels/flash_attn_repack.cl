@@ -1,4 +1,8 @@
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
+// OpenCL 2.0 drivers (Adreno 6xx) keep writes to 3D images behind this extension.
+#ifdef cl_khr_3d_image_writes
+#pragma OPENCL EXTENSION cl_khr_3d_image_writes : enable
+#endif
 
 __kernel void kernel_repack_mask_for_wmm(
     const global half* mask_buf,

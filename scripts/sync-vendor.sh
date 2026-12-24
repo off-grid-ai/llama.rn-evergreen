@@ -52,6 +52,7 @@ LLAMA_CPP_PATHS=(
   ggml/src/ggml.c
   ggml/src/ggml.cpp
   ggml/src/ggml-alloc.c
+  ggml/src/ggml-alloc-impl.h
   ggml/src/ggml-backend.cpp
   ggml/src/ggml-backend-dl.cpp
   ggml/src/ggml-backend-dl.h
@@ -59,7 +60,10 @@ LLAMA_CPP_PATHS=(
   ggml/src/ggml-backend-meta.cpp
   ggml/src/ggml-backend-reg.cpp
   ggml/src/ggml-common.h
+  ggml/src/ggml-ext-impl.h
+  ggml/src/ggml-ext.cpp
   ggml/src/ggml-feats.h
+  ggml/src/ggml-graph.cpp
   ggml/src/ggml-impl.h
   ggml/src/ggml-opt.cpp
   ggml/src/ggml-quants.c

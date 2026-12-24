@@ -41,6 +41,7 @@ struct fattn_mma_config {
     }                                                                                                                                                              \
 
 static constexpr __host__ __device__ fattn_mma_config ggml_cuda_fattn_mma_get_config_ampere(const int DKQ, const int DV, const int ncols) {
+    GGML_CUDA_FATTN_MMA_CONFIG_CASE(128, 128,128, 256, 1,  64,  64,  64,  64, 2, true);
     GGML_CUDA_FATTN_MMA_CONFIG_CASE( 40,  40,  8, 128, 2, 128,  24,  24,  24, 2, true);
     GGML_CUDA_FATTN_MMA_CONFIG_CASE( 40,  40, 16, 128, 2,  64,  24,  24,  24, 2, true);
     GGML_CUDA_FATTN_MMA_CONFIG_CASE( 40,  40, 32, 128, 2,  64,  24,  24,  24, 2, true);
@@ -2178,6 +2179,22 @@ static __global__ void flash_attn_ext_f16(
 
 bool ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(const int cc, const ggml_tensor * dst, const int ncols1, const int ncols2);
 
+static size_t ggml_cuda_fattn_mma_shared_size(
+        int DKQ, int DV, int ncols1, int ncols2, int cc, int warp_size) {
+    const int ncols = ncols1 * ncols2;
+    const auto config = ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc);
+    const int nstages = ggml_cuda_fattn_mma_get_nstages(DKQ, DV, ncols1, ncols2, cc);
+    const bool swz = ggml_cuda_fattn_mma_get_swizzled(DKQ, DV, ncols, cc);
+    const int stride_K = config.nbatch_K2 + (swz ? 0 : 4);
+    const int stride_V = DKQ == 576 ? stride_K : config.nbatch_V2 + (swz ? 0 : 4);
+    const size_t kv = config.nbatch_fa * (nstages <= 1 ? std::max(stride_K, stride_V) : stride_K + stride_V) * sizeof(half2);
+    const size_t q = ncols * (GGML_PAD(DKQ, 16) / 2 + 4) * sizeof(half2);
+    const size_t mask = ncols1 * (config.nbatch_fa / 2 + 4) * sizeof(half2);
+    const size_t combine = (config.nthreads / warp_size) * std::min(ncols, get_cols_per_warp(cc)) *
+        (config.nbatch_combine + 4) * sizeof(half2);
+    return std::max(combine, config.Q_in_reg ? std::max(q, kv + mask) : q + kv + mask);
+}
+
 template <int DKQ, int DV, int ncols1, int ncols2, ggml_type type_K, ggml_type type_V, bool bias_indexed>
 void ggml_cuda_flash_attn_ext_mma_f16_case_impl(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     using T_K = decltype(ggml_cuda_fattn_kv_dtype<type_K>());
@@ -2374,6 +2391,9 @@ extern DECL_FATTN_MMA_F16_CASE(512, 512,  1,  8, GGML_TYPE_F16, GGML_TYPE_F16);
 extern DECL_FATTN_MMA_F16_CASE(512, 512,  2,  8, GGML_TYPE_F16, GGML_TYPE_F16);
 extern DECL_FATTN_MMA_F16_CASE(512, 512,  4,  8, GGML_TYPE_F16, GGML_TYPE_F16);
 extern DECL_FATTN_MMA_F16_CASE(512, 512,  8,  8, GGML_TYPE_F16, GGML_TYPE_F16);
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+extern DECL_FATTN_MMA_F16_CASE(128, 128, 128, 1, GGML_TYPE_F16, GGML_TYPE_F16);
+#endif
 
 // The number of viable configurations for Deepseek is very limited:
 extern DECL_FATTN_MMA_F16_CASE(576, 512, 1, 16, GGML_TYPE_F16, GGML_TYPE_F16);

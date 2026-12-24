@@ -55,6 +55,8 @@ list(FILTER RNLLAMA_GGML_CPU_SOURCES EXCLUDE REGEX "/hbm\\.cpp$")
 set(RNLLAMA_GGML_SOURCES
     ${_ggml}/ggml.c
     ${_ggml}/ggml-alloc.c
+    ${_ggml}/ggml-ext.cpp
+    ${_ggml}/ggml-graph.cpp
     ${_ggml}/ggml-backend.cpp
     ${_ggml}/ggml-backend-dl.cpp
     ${_ggml}/ggml-backend-meta.cpp
