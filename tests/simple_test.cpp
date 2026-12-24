@@ -778,16 +778,22 @@ bool test_draft_head_completion() {
         return true;
     }
     try {
-        const std::string turn1 = "The planets of the solar system in order are Mercury, Venus,";
+        // A long prompt (LLAMA_RN_SPEC_FILLER sentences) shows what speculation costs while reading.
+        const char * filler = std::getenv("LLAMA_RN_SPEC_FILLER");
+        std::string turn1;
+        for (int i = 0; filler != nullptr && i < std::atoi(filler); ++i) {
+            turn1 += "Note " + std::to_string(i) + ": the ship left port at dawn and sailed north. ";
+        }
+        turn1 += "The planets of the solar system in order are Mercury, Venus,";
         const std::string turn2 = turn1 + " Earth, Mars. The largest of these planets is";
         std::vector<llama_token> expected, got;
         for (const bool speculate : { false, true }) {
             llama_rn_context ctx;
             common_params params;
             params.model.path = target;
-            params.n_ctx = 1024;
-            params.n_batch = 256;
-            params.cpuparams.n_threads = 16;
+            params.n_ctx = 4096;
+            params.n_batch = 512;
+            params.cpuparams.n_threads = std::getenv("LLAMA_RN_SPEC_THREADS") ? std::atoi(std::getenv("LLAMA_RN_SPEC_THREADS")) : 16;
             params.n_gpu_layers = 0;
             params.n_predict = -1;
             params.sampling.temp = 0.0f;
