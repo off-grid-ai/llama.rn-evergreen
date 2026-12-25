@@ -1,4 +1,6 @@
-#!/bin/bash -e
+#!/bin/bash
+# Set here, not on the line above, where `bash scripts/build-android.sh` would ignore it and carry on after a failed build.
+set -e
 
 # Build configuration
 NDK_VERSION=${NDK_VERSION:-27.3.13750724}
@@ -137,6 +139,16 @@ fi
 
 cd android/src/main/rnllama
 
+# Every library RNLlama.java can load must have been built: check_built <folder> <x86_64|arm64>
+check_built() {
+  local names missing="" name
+  names=$(grep -oE 'tryLoadLibrary\("rnllama_jni[a-z0-9_]*"\)' ../java/com/rnllama/RNLlama.java | sed -E 's/.*"rnllama_jni([a-z0-9_]*)".*/rnllama\1/' | sort -u)
+  if [ "$2" = x86_64 ]; then names=$(echo "$names" | grep -E '^rnllama(_x86_64)?$'); else names=$(echo "$names" | grep -v x86_64); fi
+  [ "$(echo "$names" | wc -w)" -ge 2 ] || { echo "Error: no library names for $2 found in RNLlama.java"; exit 1; }
+  for name in $names; do [ -s "$1/lib$name.so" ] || missing="$missing lib$name.so"; done
+  [ -z "$missing" ] || { echo "Error: $2 was not fully built, missing:$missing"; exit 1; }
+}
+
 # Build the Android library (arm64-v8a)
 echo "Building arm64-v8a prebuilt shared libraries..."
 $CMAKE_PATH -DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE \
@@ -149,6 +161,7 @@ $CMAKE_PATH -DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE \
   -B build-arm64
 
 $CMAKE_PATH --build build-arm64 --config Release -j $n_cpu
+check_built build-arm64 arm64
 
 # Strip debug symbols from libraries
 for lib in build-arm64/*.so; do
@@ -173,6 +186,7 @@ $CMAKE_PATH -DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE \
   -B build-x86_64
 
 $CMAKE_PATH --build build-x86_64 --config Release -j $n_cpu
+check_built build-x86_64 x86_64
 
 # Strip debug symbols from libraries
 STRIP=$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/*/bin/llvm-strip
