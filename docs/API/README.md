@@ -537,6 +537,7 @@ ___
 | `deviceName` | `string` |
 | `maxMemorySize` | `number` |
 | `metadata?` | `Record`<`string`, `any`\> |
+| `ops?` | `number` |
 | `type` | `string` |
 
 #### Defined in

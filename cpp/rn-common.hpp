@@ -42,6 +42,11 @@ inline void throw_if_needs_reload(int32_t decode_result) {
 inline static json backend_devices_info() {
     json devices_array = json::array();
 
+    // What each device has really computed since the app started, counted by the engine itself.
+    std::string ran_text(ggml_backend_ran_on(nullptr, 0) + 256, '\0');
+    ran_text.resize(std::min(ggml_backend_ran_on(ran_text.data(), ran_text.size()), ran_text.size() - 1));
+    const json ran = json::parse(ran_text, nullptr, false);
+
     const size_t dev_count = ggml_backend_dev_count();
 
     for (size_t i = 0; i < dev_count; i++) {
@@ -81,6 +86,8 @@ inline static json backend_devices_info() {
 
         // Device name and description
         device_info["deviceName"] = props.name ? props.name : "Unknown Device";
+        const auto ran_here = ran.is_object() && props.name ? ran.find(props.name) : ran.end();
+        device_info["ops"] = ran_here != ran.end() ? ran_here->value("ops", (uint64_t) 0) : (uint64_t) 0;
 
         // Memory information
         size_t memory_total = props.memory_total;

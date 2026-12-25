@@ -958,6 +958,11 @@ export type NativeBackendDeviceInfo = {
   type: string
   deviceName: string
   maxMemorySize: number
+  /**
+   * Heavy steps (matrix products, attention, convolutions, recurrent state) this device has run since
+   * the app started. Read it before and after a reply: work a GPU left to the processor shows here.
+   */
+  ops?: number
   metadata?: Record<string, any>
 }
 

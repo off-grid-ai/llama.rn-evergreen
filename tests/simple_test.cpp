@@ -566,6 +566,23 @@ bool test_logit_bias_forces_token() {
     }
 }
 
+// The app reads each device's count before and after a reply to say where the work really went.
+bool test_devices_report_the_work_they_ran() {
+    auto cpu_ops = []() -> uint64_t {
+        for (const auto & device : get_backend_devices_info()) {
+            if (device["type"] == "cpu") return device["ops"].get<uint64_t>();
+        }
+        return 0;
+    };
+    llama_rn_context ctx;
+    if (!setup_completion_context(ctx)) return false;
+    const uint64_t before = cpu_ops();
+    if (run_classic_completion(ctx, "Hello", 4) <= 0) return false;
+    const uint64_t after = cpu_ops();
+    std::cout << "processor steps: " << before << " -> " << after << std::endl;
+    return after > before;
+}
+
 // n_min_predict holds the end of generation back for its first n tokens.
 bool test_n_min_predict_holds_back_eos() {
     try {
@@ -1127,6 +1144,7 @@ int main() {
     results.run_test("Completion Probabilities Reset Between Completions", test_completion_probabilities_reset_between_completions());
     results.run_test("Logit Bias Forces Token", test_logit_bias_forces_token());
     results.run_test("n_min_predict Holds Back EOS", test_n_min_predict_holds_back_eos());
+    results.run_test("Devices Report The Work They Ran", test_devices_report_the_work_they_ran());
     results.run_test("n_probs Post-Sampling vs Raw", test_n_probs_post_sampling_vs_raw());
     results.run_test("Graceful Context Init Failure", test_context_init_failure_is_graceful());
     results.run_test("Utility Functions", test_utilities());
