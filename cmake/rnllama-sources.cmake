@@ -11,6 +11,9 @@
 include_guard(GLOBAL)
 
 get_filename_component(RNLLAMA_ROOT_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+# Published libraries name their sources from here ("vendor/llama.cpp/src/..."), not from the folder they were built in.
+add_compile_options("-ffile-prefix-map=${RNLLAMA_ROOT_DIR}/=")
+
 set(RNLLAMA_CPP_DIR            "${RNLLAMA_ROOT_DIR}/cpp")
 set(RNLLAMA_LLAMA_CPP_DIR      "${RNLLAMA_ROOT_DIR}/vendor/llama.cpp")
 set(RNLLAMA_CODEC_CPP_DIR      "${RNLLAMA_ROOT_DIR}/vendor/codec.cpp")
