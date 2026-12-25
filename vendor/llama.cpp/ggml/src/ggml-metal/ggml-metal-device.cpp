@@ -884,47 +884,6 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ptq1_sn(g
     return res;
 }
 
-// PTQ1_0 at 5..8 rows: mul_mv_ext's arithmetic over up to
-// nr1 columns per threadgroup (kernel_mul_mv_ptq1_0_f32_extc)
-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ptq1_extc(ggml_metal_library_t lib, int nx, int nr1, int nrl, int nsg) {
-    char base[256];
-    char name[256];
-    snprintf(base, 256, "kernel_mul_mv_ptq1_0_f32_extc_x%d_c%d_r%d", nx, nr1, nrl);
-    snprintf(name, 256, "%s_nsg=%d", base, nsg);
-    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
-    if (!res.pipeline) {
-        ggml_metal_cv_t cv = ggml_metal_cv_init();
-        ggml_metal_cv_set_int16(cv, nsg,          FC_MUL_MV + 0);
-        ggml_metal_cv_set_int16(cv, (int16_t) nx, FC_MUL_MV + 1);
-        ggml_metal_cv_set_int16(cv, (int16_t) 1,  FC_MUL_MV + 2);
-        ggml_metal_cv_set_int16(cv, (int16_t) 1,  FC_MUL_MV + 3);
-        ggml_metal_cv_set_int16(cv, (int16_t) 1,  FC_MUL_MV + 4);
-        res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
-        ggml_metal_cv_free(cv);
-    }
-    res.nr0 = (32/nx)*nrl;
-    res.nr1 = nr1;
-    res.nsg = nsg;
-    return res;
-}
-
-// PTQ1_0 decode, 1 row (kernel_mul_mv_ptq1_0_f32_sn): the trit table, then the per-simdgroup sums
-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ptq1_sn(ggml_metal_library_t lib, int nr0, int nsg) {
-    char base[256];
-    char name[256];
-    snprintf(base, 256, "kernel_mul_mv_ptq1_0_f32_sn_r%d", nr0);
-    snprintf(name, 256, "%s", base);
-    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
-    if (!res.pipeline) {
-        res = ggml_metal_library_compile_pipeline(lib, base, name, nullptr);
-    }
-    res.nr0  = nr0;
-    res.nr1  = 1;
-    res.nsg  = nsg;
-    res.smem = 256*sizeof(uint16_t) + (size_t) nr0*nsg*sizeof(float);
-    return res;
-}
-
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ext(ggml_metal_library_t lib, const ggml_tensor * op, int nsg, int nxpsg, int r1ptg) {
     char base[256];
     char name[256];
@@ -1421,16 +1380,6 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
                     suffix = nr1 == 2 ? "_mc_c2" : nr1 == 3 ? "_mc_c3" : "_mc_c4";
                 }
             } break;
-        case GGML_TYPE_PTQ1_0:
-            {
-                nsg = N_SG_PTQ1_0;
-                nr0 = N_R0_PTQ1_0;
-                if (ggml_metal_op_mul_mat_ptq1_multicol(op)) {
-                    nr0 = 4;
-                    nr1 = ne11;
-                    suffix = nr1 == 2 ? "_mc_c2" : nr1 == 3 ? "_mc_c3" : "_mc_c4";
-                }
-            } break;
         default:
             {
                 GGML_LOG_ERROR("Asserting on type %d\n", (int) tsrc0);
@@ -1768,11 +1717,6 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
             {
                 nsg = N_SG_TQ1_0;
                 nr0 = N_R0_TQ1_0;
-            } break;
-        case GGML_TYPE_PTQ1_0:
-            {
-                nsg = N_SG_PTQ1_0;
-                nr0 = N_R0_ID_PTQ1_0;
             } break;
         case GGML_TYPE_PTQ1_0:
             {
