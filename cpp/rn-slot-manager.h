@@ -115,6 +115,7 @@ struct llama_rn_slot_manager {
     // Batch processing
     llama_batch batch;
     int32_t n_batch;                       // Max batch size
+    bool chip_failed = false;              // The last batch failed on the chip itself: the context must be made again
 
     // Shared MTP speculative decoding state. llama.cpp's MTP driver is
     // multi-sequence, so queued slots borrow this instead of creating one

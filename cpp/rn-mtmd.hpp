@@ -658,6 +658,7 @@ inline void llama_rn_context_mtmd::processMedia(
             );
             if (res != 0) {
                 mtmd_input_chunks_free(chunks);
+                throw_if_needs_reload(res);
                 throw std::runtime_error("Failed to evaluate chunks");
             }
             n_past = new_n_past;

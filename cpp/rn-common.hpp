@@ -3,6 +3,7 @@
 #ifndef RN_COMMON_HPP
 #define RN_COMMON_HPP
 
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -24,6 +25,19 @@
 #endif
 
 namespace rnllama {
+
+// The app matches this text to reload the model once, so it never changes.
+#define RN_NEEDS_RELOAD "RNLlama: context needs reload"
+
+// llama_decode's answer when the chip itself failed the work (GGML_STATUS_FAILED), on any backend. Metal then
+// refuses everything until the context is made again, so the caller must be told, not given a reply cut short.
+inline bool needs_reload(int32_t decode_result) { return decode_result == -3; }
+
+inline void throw_if_needs_reload(int32_t decode_result) {
+    if (needs_reload(decode_result)) {
+        throw std::runtime_error(RN_NEEDS_RELOAD " (the chip failed to run the model)");
+    }
+}
 
 inline static json backend_devices_info() {
     json devices_array = json::array();

@@ -1214,6 +1214,7 @@ bool llama_rn_slot_manager::process_batch() {
         } else {
             LOG_ERROR("llama_decode failed with code: %d", ret);
         }
+        chip_failed = needs_reload(ret);
 
         // Try with smaller batch size next time
         if (n_batch > 32) {
@@ -1663,6 +1664,7 @@ void llama_rn_slot_manager::update_slots() {
             for (auto& slot : slots) {
                 if (slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_GENERATING) {
                     slot.incomplete = true;
+                    if (chip_failed) slot.error_message = RN_NEEDS_RELOAD " (the chip failed to run the model)";
                     complete_slot(slot);
                 }
             }

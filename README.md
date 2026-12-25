@@ -95,6 +95,12 @@ await context.release()
 
 Vision and audio models, tool calling, grammars, embeddings, rerank, parallel decoding, speculative decoding and text-to-speech are in the [API reference](docs/API.md).
 
+## When the chip fails
+
+If the phone's graphics chip fails while a model is running, the request rejects with an error whose message starts with
+`RNLlama: context needs reload`. The context can't be used again: release it, call `initLlama` once more, and retry.
+If only the image part of a model fails, the message is `Failed to evaluate chunks`, and the same reload applies.
+
 ## Versions
 
 Versions are `<llama.rn base>-<llama.cpp tag>`, for example `0.13.0-b12032` is built on llama.cpp `b12032`. A `.N` suffix is a rebuild on the same llama.cpp tag. `latest` on npm is always the newest nightly that passed every test.

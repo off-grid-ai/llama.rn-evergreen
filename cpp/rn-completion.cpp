@@ -853,6 +853,7 @@ void llama_rn_context_completion::evalMTPPrompt() {
             // can't claim never-decoded cells (mirrors nextToken).
             embd.resize(std::min(embd.size(), offset));
             n_past = (llama_pos) offset;
+            throw_if_needs_reload(ret);
             throw std::runtime_error("failed to evaluate speculative prompt batch, ret=" + std::to_string(ret));
         }
         if (!common_speculative_process(spec, spec_batch)) {
@@ -947,6 +948,7 @@ bool llama_rn_context_completion::refillMTPTokens() {
 
     const int ret = llama_process(parent_ctx->ctx, LLAMA_PROCESS_TYPE_DECODE, spec_batch.get());
     if (ret != 0) {
+        throw_if_needs_reload(ret);
         throw std::runtime_error("failed to evaluate speculative target batch, ret=" + std::to_string(ret));
     }
     if (!common_speculative_process(spec, spec_batch)) {
@@ -1163,6 +1165,7 @@ completion_token_output llama_rn_context_completion::nextToken()
                 if (rc) {
                     LOG_ERROR("failed to eval the TTS prompt, n_past: %d", (int) n_past);
                     has_next_token = false;
+                    throw_if_needs_reload(rc);
                     return result;
                 }
                 for (int r = 0; r < m; ++r) {
@@ -1288,10 +1291,12 @@ completion_token_output llama_rn_context_completion::nextToken()
                 LOG_ERROR("failed to eval TTS embd, n_past: %d", n_past);
                 embd.resize(n_past);
                 has_next_token = false;
+                throw_if_needs_reload(rc);
                 return result;
             }
         } else {
-            if (llama_decode(parent_ctx->ctx, llama_batch_get_one(&embd[n_past], n_eval)))
+            const int rc = llama_decode(parent_ctx->ctx, llama_batch_get_one(&embd[n_past], n_eval));
+            if (rc)
             {
                 LOG_ERROR("failed to eval, n_eval: %d, n_past: %d, n_threads: %d, embd: %s",
                     n_eval,
@@ -1303,6 +1308,7 @@ completion_token_output llama_rn_context_completion::nextToken()
                 // match can't claim never-written cells.
                 embd.resize(n_past);
                 has_next_token = false;
+                throw_if_needs_reload(rc);
                 return result;
             }
         }

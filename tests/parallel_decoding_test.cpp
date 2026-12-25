@@ -14,6 +14,8 @@
 #include "rn-slot.h"
 #include "rn-slot-manager.h"
 #include "common.h"
+#include "rn-common.hpp"
+#include "chip_failure.h"
 
 using namespace rnllama;
 
@@ -272,6 +274,33 @@ bool test_draft_simple_queued_completion() {
         std::cout << "Exception: " << e.what() << " ";
         return false;
     }
+}
+
+// A queued request on a chip that fails ends with the reload error the app looks for.
+bool test_chip_failure_asks_for_a_reload() {
+    llama_rn_context ctx;
+    common_params params;
+    params.model.path = "../tiny-random-llama.gguf";
+    params.n_ctx = 512;
+    params.n_batch = 128;
+    params.n_parallel = 2;
+    params.cpuparams.n_threads = 1;
+    params.n_gpu_layers = 0;
+    params.n_predict = 8;
+    if (!ctx.loadModel(params)) return false;
+    ctx.enableParallelMode(2, 128);
+
+    bool completed = false;
+    std::string error;
+    ChipFailure failing(ctx.ctx);
+    ctx.slot_manager->queue_request(
+        params, common_tokenize(ctx.ctx, "Hello", false), std::vector<std::string>(), "Hello",
+        0, COMMON_REASONING_FORMAT_NONE, "", "", "", "", "", "", -1, -1,
+        [](const completion_token_output&) {},
+        [&](llama_rn_slot* slot) { completed = true; error = slot->error_message; });
+    for (int i = 0; i < 50 && !completed; i++) ctx.slot_manager->update_slots();
+    std::cout << "[" << error << "] ";
+    return completed && error.rfind(RN_NEEDS_RELOAD, 0) == 0;
 }
 
 // Test 4: Slot Manager initialization with actual context
@@ -1686,6 +1715,7 @@ int main() {
     results.run_test("Slot MTP Params and Reset", test_slot_mtp_params_and_reset());
     results.run_test("Slot draft-simple Params", test_slot_draft_simple_params());
     results.run_test("draft-simple Queued Completion", test_draft_simple_queued_completion());
+    results.run_test("Chip Failure Asks For A Reload", test_chip_failure_asks_for_a_reload());
     results.run_test("Slot Cache Prefix Matching", test_cache_prefix_matching());
     results.run_test("Slot has_next_token Logic", test_has_next_token());
     results.run_test("Slot Request Lifecycle", test_slot_request_lifecycle());

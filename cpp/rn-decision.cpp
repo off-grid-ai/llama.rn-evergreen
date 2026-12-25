@@ -2735,6 +2735,7 @@ static void decision_eval_mixed(
         if (mem != nullptr) {
             llama_memory_seq_rm(mem, seq_id, -1, -1);
         }
+        throw_if_needs_reload(ret);
         throw std::runtime_error(string_format("failed to evaluate the decision prompt (error %d)", ret));
     }
 }
@@ -2774,6 +2775,7 @@ static void decision_eval_chunks(
                 }
                 const int32_t ret = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
                 if (ret != 0) {
+                    throw_if_needs_reload(ret);
                     throw std::runtime_error(string_format("failed to evaluate the decision prompt (error %d)", ret));
                 }
             }
@@ -2850,6 +2852,7 @@ static void decision_eval_chunks_mixed(
         if (mem != nullptr) {
             llama_memory_seq_rm(mem, seq_id, -1, -1);
         }
+        throw_if_needs_reload(ret);
         throw std::runtime_error(string_format("failed to evaluate the decision prompt (error %d)", ret));
     }
 }
@@ -2949,6 +2952,7 @@ static std::vector<float> decision_eval_state_pieces(
             }
             const int32_t ret = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
             if (ret != 0) {
+                throw_if_needs_reload(ret);
                 throw std::runtime_error(string_format("failed to evaluate the decision prompt (error %d)", ret));
             }
         }
@@ -3114,6 +3118,7 @@ std::vector<float> llama_rn_decision_eval(
             if (mem != nullptr) {
                 llama_memory_seq_rm(mem, seq_id, -1, -1);
             }
+            throw_if_needs_reload(ret);
             throw std::runtime_error(string_format("failed to evaluate the decision prompt (error %d)", ret));
         }
         cache.tokens.insert(cache.tokens.end(), tokens.begin() + i, tokens.begin() + end);

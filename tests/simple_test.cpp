@@ -12,6 +12,8 @@
 #include "common.h"
 #include "chat.h"
 #include "sampling.h"
+#include "rn-common.hpp"
+#include "chip_failure.h"
 
 using namespace rnllama;
 
@@ -923,6 +925,21 @@ bool test_bench_after_completion() {
     }
 }
 
+// A chip that fails mid-reply must reach the app as the reload error, never as a reply cut short.
+bool test_chip_failure_asks_for_a_reload() {
+    llama_rn_context ctx;
+    if (!setup_completion_context(ctx)) return false;
+    std::string error;
+    try {
+        ChipFailure failing(ctx.ctx);
+        run_classic_completion(ctx, "The quick brown fox", 8);
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    std::cout << "[" << error << "] ";
+    return error.rfind(RN_NEEDS_RELOAD, 0) == 0;
+}
+
 // Incomplete UTF-8 bytes at EOS, context_full, or repeated lead bytes past
 // n_predict must not trap doCompletion() in an infinite loop, while a valid
 // split multi-byte character at the n_predict boundary still gets extended.
@@ -1119,6 +1136,7 @@ int main() {
     results.run_test("draft-simple Rejects Hybrid", test_draft_simple_rejects_hybrid());
     results.run_test("Draft Init Failure Keeps Cache Consistent", test_draft_init_failure_keeps_cache_consistent());
     results.run_test("Bench After Completion", test_bench_after_completion());
+    results.run_test("Chip Failure Asks For A Reload", test_chip_failure_asks_for_a_reload());
     results.run_test("Incomplete UTF-8 Termination", test_incomplete_utf8_termination());
 
     // Print summary
