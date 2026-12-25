@@ -3875,17 +3875,47 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
         const std::string kernel_src = read_file("gemv_noshuffle_q6_k_f32_tiled.cl");
 #endif
         std::string compile_opts = std::string("-cl-std=") + opencl_c_std + " -cl-mad-enable ";
-        cl_program prog =
-            build_program_from_source(backend_ctx, kernel_src.c_str(), compile_opts);
-        CL_CHECK((backend_ctx->mul_mat.kernel_gemv_noshuffle_q6_K_f32_tiled =
-            clCreateKernel(prog, "kernel_gemv_noshuffle_q6_K_f32_tiled", &err), err));
-        CL_CHECK((backend_ctx->mul_mat.kernel_gemv_noshuffle_q6_K_f32_tiled_h =
-            clCreateKernel(prog, "kernel_gemv_noshuffle_q6_K_f32_tiled_h", &err), err));
-        CL_CHECK((backend_ctx->mul_mat.kernel_gemv_noshuffle_q6_K_f32_tiled_mc3 =
-            clCreateKernel(prog, "kernel_gemv_noshuffle_q6_K_f32_tiled_mc3", &err), err));
-        CL_CHECK((backend_ctx->mul_mat.kernel_gemv_noshuffle_q6_K_f32_tiled_mc8 =
-            clCreateKernel(prog, "kernel_gemv_noshuffle_q6_K_f32_tiled_mc8", &err), err));
-        CL_CHECK(clReleaseProgram(prog));
+        // Each kernel launches local {64,NSUBGROUPS,1}. Some compilers allow less than 256 for it
+        // (192 on an Adreno 830) and reject the launch with CL_INVALID_WORK_GROUP_SIZE, so a kernel
+        // that does not fit is built again with fewer subgroups. K splits over any number of them.
+        struct { const char * name; cl_kernel * kernel; int * nsg; } kernels[] = {
+            { "kernel_gemv_noshuffle_q6_K_f32_tiled",     &backend_ctx->mul_mat.kernel_gemv_noshuffle_q6_K_f32_tiled,     &backend_ctx->mul_mat.q6k_tiled_gemv_nsg     },
+            { "kernel_gemv_noshuffle_q6_K_f32_tiled_h",   &backend_ctx->mul_mat.kernel_gemv_noshuffle_q6_K_f32_tiled_h,   &backend_ctx->mul_mat.q6k_tiled_gemv_h_nsg   },
+            { "kernel_gemv_noshuffle_q6_K_f32_tiled_mc3", &backend_ctx->mul_mat.kernel_gemv_noshuffle_q6_K_f32_tiled_mc3, &backend_ctx->mul_mat.q6k_tiled_gemv_mc3_nsg },
+            { "kernel_gemv_noshuffle_q6_K_f32_tiled_mc8", &backend_ctx->mul_mat.kernel_gemv_noshuffle_q6_K_f32_tiled_mc8, &backend_ctx->mul_mat.q6k_tiled_gemv_mc8_nsg },
+        };
+        for (auto & k : kernels) {
+            *k.kernel = nullptr;
+        }
+        bool missing = true;
+        // GGML_OPENCL_Q6K_GEMV_TILED_NSG=2 or 1 starts lower, to test on a device that takes 4
+        const char * nsg_env = std::getenv("GGML_OPENCL_Q6K_GEMV_TILED_NSG");
+        const int    nsg_max = nsg_env && (atoi(nsg_env) == 1 || atoi(nsg_env) == 2) ? atoi(nsg_env) : 4;
+        for (int nsg = nsg_max; nsg >= 1 && missing; nsg /= 2) {
+            missing = false;
+            cl_program prog = build_program_from_source(backend_ctx, kernel_src.c_str(),
+                compile_opts + " -DNSUBGROUPS=" + std::to_string(nsg));
+            for (auto & k : kernels) {
+                if (*k.kernel != nullptr) {
+                    continue;
+                }
+                cl_kernel kernel;
+                CL_CHECK((kernel = clCreateKernel(prog, k.name, &err), err));
+                const size_t max_wg = backend_ctx->get_kernel_workgroup_size(kernel);
+                if (max_wg < (size_t) 64 * nsg && nsg > 1) {
+                    GGML_LOG_WARN("ggml_opencl: %s takes at most %zu work-items, not %d; using fewer subgroups\n", k.name, max_wg, 64 * nsg);
+                    CL_CHECK(clReleaseKernel(kernel));
+                    missing = true;
+                    continue;
+                }
+                *k.kernel = kernel;
+                *k.nsg    = nsg;
+                if (nsg != 4) {
+                    GGML_LOG_WARN("ggml_opencl: %s runs with local {64,%d,1} (its limit is %zu)\n", k.name, nsg, max_wg);
+                }
+            }
+            CL_CHECK(clReleaseProgram(prog));
+        }
         GGML_LOG_CONT(".");
     }
 
@@ -10143,8 +10173,14 @@ void ggml_cl_mul_mat_q6_K_f32_adreno(ggml_backend_t backend, const ggml_tensor *
             CL_CHECK(clSetKernelArg(kernel, 6, sizeof(cl_ulong), &offset0));
         }
 
-        size_t local_work_size[3]  = {64, 4, 1};
-        size_t global_work_size[3] = {gws_x, (size_t) (4 * ksplit), 1};
+        const auto & mm = backend_ctx->mul_mat;
+        const int nsg = kernel == mm.kernel_gemv_noshuffle_q6_K_f32_tiled     ? mm.q6k_tiled_gemv_nsg
+                      : kernel == mm.kernel_gemv_noshuffle_q6_K_f32_tiled_h   ? mm.q6k_tiled_gemv_h_nsg
+                      : kernel == mm.kernel_gemv_noshuffle_q6_K_f32_tiled_mc3 ? mm.q6k_tiled_gemv_mc3_nsg
+                      : kernel == mm.kernel_gemv_noshuffle_q6_K_f32_tiled_mc8 ? mm.q6k_tiled_gemv_mc8_nsg
+                      : 4;
+        size_t local_work_size[3]  = {64, (size_t) nsg, 1};
+        size_t global_work_size[3] = {gws_x, (size_t) (nsg * ksplit), 1};
 
         backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
 

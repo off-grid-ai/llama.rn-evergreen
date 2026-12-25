@@ -826,6 +826,10 @@ struct ggml_opencl_mul_mat_kernels {
     cl_kernel kernel_gemv_noshuffle_q6_K_f32_tiled_h = nullptr;
     cl_kernel kernel_gemv_noshuffle_q6_K_f32_tiled_mc3;  // tiled multi-column (N 2..4) verify lm_head
     cl_kernel kernel_gemv_noshuffle_q6_K_f32_tiled_mc8;  // tiled multi-column (N 5..8) verify lm_head
+    int       q6k_tiled_gemv_nsg     = 4;  // subgroups per work-group (NSUBGROUPS) the device allows, per kernel
+    int       q6k_tiled_gemv_h_nsg   = 4;
+    int       q6k_tiled_gemv_mc3_nsg = 4;
+    int       q6k_tiled_gemv_mc8_nsg = 4;
     cl_kernel kernel_gemm_noshuffle_q6_K_f32_tiled;
     cl_kernel kernel_gemm_noshuffle_q6_K_f32_tiled_nt2 = nullptr; // same source, -DNTILES=2
     cl_kernel kernel_gemm_noshuffle_q6_K_f32_tiled_nt1 = nullptr; // same source, -DNTILES=1

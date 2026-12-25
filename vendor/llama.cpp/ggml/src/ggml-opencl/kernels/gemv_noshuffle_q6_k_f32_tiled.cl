@@ -23,8 +23,19 @@
 #define REQD_SUBGROUP_SIZE_64  __attribute__((qcom_reqd_sub_group_size("half")))
 #endif
 
+// 4, or 2 or 1 where the compiler allows a smaller work-group than 4*64 (the host picks it)
+#ifndef NSUBGROUPS
 #define NSUBGROUPS 4
+#endif
 #define TILE_ROWS  64
+
+#if NSUBGROUPS == 4
+#define SUM_SUBGROUPS(r) (r[rit] + r[TILE_ROWS + rit] + r[2 * TILE_ROWS + rit] + r[3 * TILE_ROWS + rit])
+#elif NSUBGROUPS == 2
+#define SUM_SUBGROUPS(r) (r[rit] + r[TILE_ROWS + rit])
+#else
+#define SUM_SUBGROUPS(r) (r[rit])
+#endif
 
 #if defined(ADRENO_GPU)
 REQD_SUBGROUP_SIZE_64
@@ -95,10 +106,7 @@ kernel void kernel_gemv_noshuffle_q6_K_f32_tiled(
     barrier(CLK_LOCAL_MEM_FENCE);
 
     if (grp == 0) {
-        float total = reduce_lm[0 * TILE_ROWS + rit]
-                    + reduce_lm[1 * TILE_ROWS + rit]
-                    + reduce_lm[2 * TILE_ROWS + rit]
-                    + reduce_lm[3 * TILE_ROWS + rit];
+        float total = SUM_SUBGROUPS(reduce_lm);
         dst = (global float*)((global char*)dst + offsetd);
         dst[row] = total;
     }
@@ -175,10 +183,7 @@ kernel void kernel_gemv_noshuffle_q6_K_f32_tiled_h(
     barrier(CLK_LOCAL_MEM_FENCE);
 
     if (grp == 0) {
-        float total = reduce_lm[0 * TILE_ROWS + rit]
-                    + reduce_lm[1 * TILE_ROWS + rit]
-                    + reduce_lm[2 * TILE_ROWS + rit]
-                    + reduce_lm[3 * TILE_ROWS + rit];
+        float total = SUM_SUBGROUPS(reduce_lm);
         dst = (global float*)((global char*)dst + offsetd);
         dst[row] = total;
     }
@@ -272,10 +277,7 @@ kernel void kernel_gemv_noshuffle_q6_K_f32_tiled_mc3(
     barrier(CLK_LOCAL_MEM_FENCE);
 
     if (grp == 0) {
-        float4 total = reduce_lm[0 * TILE_ROWS + rit]
-                     + reduce_lm[1 * TILE_ROWS + rit]
-                     + reduce_lm[2 * TILE_ROWS + rit]
-                     + reduce_lm[3 * TILE_ROWS + rit];
+        float4 total = SUM_SUBGROUPS(reduce_lm);
         dst = (global float*)((global char*)dst + offsetd);
         // dst column-major [ne01 rows x ne1 cols]: (row, col) at col*ne01 + row
         dst[0*ne01 + row] = total.x;
@@ -386,10 +388,8 @@ kernel void kernel_gemv_noshuffle_q6_K_f32_tiled_mc8(
     barrier(CLK_LOCAL_MEM_FENCE);
 
     if (grp == 0) {
-        float4 ta = reduce_a[0 * TILE_ROWS + rit] + reduce_a[1 * TILE_ROWS + rit]
-                  + reduce_a[2 * TILE_ROWS + rit] + reduce_a[3 * TILE_ROWS + rit];
-        float4 tb = reduce_b[0 * TILE_ROWS + rit] + reduce_b[1 * TILE_ROWS + rit]
-                  + reduce_b[2 * TILE_ROWS + rit] + reduce_b[3 * TILE_ROWS + rit];
+        float4 ta = SUM_SUBGROUPS(reduce_a);
+        float4 tb = SUM_SUBGROUPS(reduce_b);
         dst = (global float*)((global char*)dst + offsetd);
         dst[0*ne01 + row] = ta.x;
         dst[1*ne01 + row] = ta.y;
