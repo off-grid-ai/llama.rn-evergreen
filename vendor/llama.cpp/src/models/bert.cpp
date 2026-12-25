@@ -1,5 +1,41 @@
 #include "models.h"
 
+#include <limits>
+#include <vector>
+
+// The two halves of a pair, [CLS] query [SEP] document [SEP]: 0 up to the first separator, 1 after it.
+class llm_graph_input_pair_types : public llm_graph_input_i {
+public:
+    llm_graph_input_pair_types(llama_token sep) : sep(sep) {}
+
+    void set_input(const llama_ubatch * ubatch) override {
+        const int64_t n_tokens = ubatch->n_tokens;
+
+        // where each sequence's first separator is
+        std::vector<llama_pos> first(ubatch->n_seqs_unq, std::numeric_limits<llama_pos>::max());
+        for (int64_t i = 0; ubatch->token && i < n_tokens; ++i) {
+            if (ubatch->token[i] == sep) {
+                auto & pos = first[ubatch->seq_idx[ubatch->seq_id[i][0]]];
+                pos = std::min(pos, ubatch->pos[i]);
+            }
+        }
+
+        std::vector<int32_t> data(n_tokens);
+        for (int64_t i = 0; i < n_tokens; ++i) {
+            data[i] = ubatch->pos[i] > first[ubatch->seq_idx[ubatch->seq_id[i][0]]] ? 1 : 0;
+        }
+        ggml_backend_tensor_set(types, data.data(), 0, n_tokens*ggml_element_size(types));
+    }
+
+    bool can_reuse(const llm_graph_params & params) override {
+        return types->ne[0] == params.ubatch.n_tokens;
+    }
+
+    ggml_tensor * types = nullptr; // I32 [n_tokens]
+
+    const llama_token sep;
+};
+
 void llama_model_bert::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_EPS, hparams.f_norm_eps);
 
@@ -90,10 +126,20 @@ llama_model_bert::graph::graph(const llm_graph_params & params) : llm_graph_cont
     // construct input embeddings (token, type, position)
     inpL = build_inp_embd(model.tok_embd);
 
-    // token types are hardcoded to zero ("Sentence A")
+    // token types: a re-ranker with BERT's own tokenizer marks the document of a pair ("Sentence B");
+    // RoBERTa-style ones (jina-reranker-v1) do not, and all else is "Sentence A"
     if (model.type_embd) {
-        ggml_tensor * type_row0 = ggml_view_1d(ctx0, model.type_embd, n_embd, 0);
-        inpL                    = ggml_add(ctx0, inpL, type_row0);
+        if (cparams.pooling_type == LLAMA_POOLING_TYPE_RANK && model.type_embd->ne[1] > 1 && model.vocab.get_type() == LLAMA_VOCAB_TYPE_WPM) {
+            auto inp = std::make_unique<llm_graph_input_pair_types>(model.vocab.token_sep());
+            inp->types = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
+            ggml_set_input(inp->types);
+            cb(inp->types, "inp_token_types", -1);
+            inpL = ggml_add(ctx0, inpL, ggml_get_rows(ctx0, model.type_embd, inp->types));
+            res->add_input(std::move(inp));
+        } else {
+            ggml_tensor * type_row0 = ggml_view_1d(ctx0, model.type_embd, n_embd, 0);
+            inpL                    = ggml_add(ctx0, inpL, type_row0);
+        }
     }
     if (model.arch == LLM_ARCH_BERT) {
         inpL = ggml_add(ctx0, embd_pos, inpL);

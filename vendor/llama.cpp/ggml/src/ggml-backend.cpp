@@ -22,6 +22,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <map>
+#include <mutex>
+#include <string>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -822,8 +825,59 @@ enum ggml_status ggml_backend_graph_compute(ggml_backend_t backend, struct ggml_
     return err;
 }
 
+static std::mutex g_ran_on_mutex;
+static std::map<ggml_backend_dev_t, uint64_t> g_ran_on;
+
+static void ggml_backend_note_ran(ggml_backend_t backend, const struct ggml_cgraph * cgraph) {
+    uint64_t ops = 0;
+    for (int i = 0; i < cgraph->n_nodes; i++) {
+        switch (cgraph->nodes[i]->op) {
+            case GGML_OP_MUL_MAT:
+            case GGML_OP_MUL_MAT_ID:
+            case GGML_OP_CONV_2D:
+            case GGML_OP_CONV_2D_DW:
+            case GGML_OP_CONV_3D:
+            case GGML_OP_CONV_TRANSPOSE_1D:
+            case GGML_OP_CONV_TRANSPOSE_2D: ops++; break;
+            default: break;
+        }
+    }
+    if (ops > 0 && backend->device) {
+        std::lock_guard<std::mutex> lock(g_ran_on_mutex);
+        g_ran_on[backend->device] += ops;
+    }
+}
+
+size_t ggml_backend_ran_on(char * buf, size_t size) {
+    auto quoted = [](const char * s) {
+        std::string r = "\"";
+        for (; *s; s++) {
+            if (*s == '"' || *s == '\\') { r += '\\'; }
+            if ((unsigned char) *s >= 0x20) { r += *s; }
+        }
+        return r + "\"";
+    };
+    std::string out = "{";
+    {
+        std::lock_guard<std::mutex> lock(g_ran_on_mutex);
+        for (const auto & it : g_ran_on) {
+            const auto type = ggml_backend_dev_type(it.first);
+            const char * kind = type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU ? "gpu" :
+                                type == GGML_BACKEND_DEVICE_TYPE_CPU ? "cpu" : "accel";
+            out += (out.size() > 1 ? "," : "") + quoted(ggml_backend_dev_name(it.first)) + ":{\"type\":\"" + kind +
+                "\",\"description\":" + quoted(ggml_backend_dev_description(it.first)) + ",\"ops\":" + std::to_string(it.second) + "}";
+        }
+    }
+    out += "}";
+    if (buf && size > 0) {
+        snprintf(buf, size, "%s", out.c_str());
+    }
+    return out.size();
+}
+
 enum ggml_status ggml_backend_graph_compute_async(ggml_backend_t backend, struct ggml_cgraph * cgraph) {
     GGML_ASSERT(backend);
+    ggml_backend_note_ran(backend, cgraph);
     ggml_ext_plan * plan = ggml_ext_plan_create(backend, cgraph, nullptr, false);
     if (plan) {
         enum ggml_status status = ggml_ext_plan_compute(plan, cgraph);
@@ -2485,6 +2539,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         }
 
         if (!sched->callback_eval) {
+            ggml_backend_note_ran(split_backend, &split->graph);
             enum ggml_status ec = split->ext_plan ? ggml_ext_plan_compute(split->ext_plan, &split->graph) :
                 split_backend->iface.graph_compute(split_backend, &split->graph);
             if (ec != GGML_STATUS_SUCCESS) {

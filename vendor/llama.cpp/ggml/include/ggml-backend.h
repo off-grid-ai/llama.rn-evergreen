@@ -109,6 +109,11 @@ extern "C" {
     GGML_API enum ggml_status ggml_backend_graph_compute      (ggml_backend_t backend, struct ggml_cgraph * cgraph);
     GGML_API enum ggml_status ggml_backend_graph_compute_async(ggml_backend_t backend, struct ggml_cgraph * cgraph);
 
+    // what this process really computed on, counted as graphs run: a JSON object of device name ->
+    // {"type", "description", "ops"}, where ops is the number of matrix products and convolutions.
+    // returns the length needed without the terminating zero, like snprintf
+    GGML_API size_t ggml_backend_ran_on(char * buf, size_t size);
+
     // NOTE: will be removed, use device version instead
     GGML_API bool ggml_backend_supports_op(ggml_backend_t backend, const struct ggml_tensor * op);
     GGML_API bool ggml_backend_supports_buft(ggml_backend_t backend, ggml_backend_buffer_type_t buft);

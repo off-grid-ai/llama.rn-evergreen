@@ -142,6 +142,13 @@ extern "C" {
         void (*skip_alloc)(void * user_data, struct ggml_tensor * tensor);
     };
 
+    // Backends that leave out the last fields get these values; C has no default members and zeroes them.
+#ifdef __cplusplus
+#    define GGML_BACKEND_UNSET(value) = value
+#else
+#    define GGML_BACKEND_UNSET(value)
+#endif
+
     struct ggml_backend_i {
         const char * (*get_name)(ggml_backend_t backend);
 
@@ -180,11 +187,11 @@ extern "C" {
 
         // Optional. Query must never block. Ordered execution permits reusing the
         // graph arena on the same queue after recording a completion event.
-        bool (*event_query)(ggml_backend_event_t event);
-        bool ordered_execution;
+        bool (*event_query)(ggml_backend_event_t event) GGML_BACKEND_UNSET(nullptr);
+        bool ordered_execution GGML_BACKEND_UNSET(false);
         // A wait can be enqueued without blocking the host. The queue retains
         // any native resources it needs after the recording has completed.
-        bool device_event_wait;
+        bool device_event_wait GGML_BACKEND_UNSET(false);
     };
 
     struct ggml_backend {

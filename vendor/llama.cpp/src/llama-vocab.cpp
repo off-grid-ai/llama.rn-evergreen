@@ -492,8 +492,8 @@ llama_vocab_bpe_pre llama_vocab_get_bpe_pre(enum llama_vocab_pre_type type) {
         case LLAMA_VOCAB_PRE_TYPE_YOUTU:
             res.regexes = {
                 llama_vocab_regex(
-                    // [<hangul>]+
-                    plus(ranges("가-힣ㄱ-ㆎ"))
+                    // \p{Hangul}+
+                    plus(ranges("ᄀ-ᇿ\u302E-\u302Fㄱ-ㆎ㈀-㈞㉠-㉾ꥠ-ꥼ가-힣ힰ-ퟆퟋ-ퟻﾠ-ﾾￂ-ￇￊ-ￏￒ-ￗￚ-ￜ"))
                         // [<punctuation>]+
                         | plus(ranges("！…“”‘’—：；，、-〿︰-﹏"))
                         // [<bopomofo>]+
@@ -1280,7 +1280,7 @@ struct llm_tokenizer_wpm_session {
                 continue;
             }
 
-            if (normalizer_opts.strip_accents && flags.is_accent_mark) {
+            if (normalizer_opts.strip_accents && unicode_cpt_is_nonspacing_mark(cpt)) {
                 continue;
             }
 

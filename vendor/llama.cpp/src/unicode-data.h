@@ -13,6 +13,7 @@ struct range_nfd {
 };
 
 extern const std::unordered_map<uint32_t, uint8_t> unicode_combining_class;
+extern const std::vector<std::pair<uint32_t, uint32_t>> unicode_ranges_spacing_mark;
 extern const std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> unicode_decomposition;
 extern const std::unordered_map<uint64_t, uint32_t> unicode_composition;
 
