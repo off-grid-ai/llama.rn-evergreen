@@ -1,4 +1,5 @@
-#!/bin/bash -e
+#!/bin/bash
+set -e  # here, so `bash <script>` stops on an error too
 # Docker wrapper for Hexagon builds using llama.cpp's toolchain image
 # This ensures consistent builds with all dependencies pre-installed
 

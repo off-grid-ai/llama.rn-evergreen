@@ -1,4 +1,5 @@
-#!/bin/bash -e
+#!/bin/bash
+set -e  # here, so `bash <script>` stops on an error too
 #
 # Developer environment setup. Usage: scripts/bootstrap.sh [step...]
 #

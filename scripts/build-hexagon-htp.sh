@@ -1,4 +1,5 @@
-#!/bin/bash -e
+#!/bin/bash
+set -e  # here, so `bash <script>` stops on an error too
 # Build Hexagon HTP (DSP) libraries
 # These libraries run on the Qualcomm Hexagon DSP processor
 

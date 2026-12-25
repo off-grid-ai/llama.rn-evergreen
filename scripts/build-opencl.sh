@@ -1,4 +1,5 @@
-#!/bin/bash -e
+#!/bin/bash
+set -e  # here, so `bash <script>` stops on an error too
 
 # Builds the OpenCL ICD loader (libOpenCL.so) for Android from the vendored
 # vendor/OpenCL-ICD-Loader; the result is only used as a link stub.
