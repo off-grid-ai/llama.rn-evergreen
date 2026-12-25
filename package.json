@@ -1,6 +1,6 @@
 {
   "name": "@ogai/llama.rn",
-  "version": "0.13.0-b12973",
+  "version": "0.13.0-b13705",
   "description": "llama.rn on the newest llama.cpp: nightly sync, prebuilt Android and iOS binaries, signed Android engine packs",
   "main": "lib/commonjs/index",
   "module": "lib/module/index",
@@ -276,6 +276,7 @@
     "jsSrcsDir": "src"
   },
   "offgrid": {
-    "llamaCpp": "b12973"
+    "llamaCpp": "b12973",
+    "engineBridge": "de52fa7c38dafb30830b355a2de26fc67e05a5dd9a668d162aa4a29b380ac572"
   }
 }

@@ -10,7 +10,7 @@
       "relativePath": "android/src/main/jniLibs",
       "markerPath": "android/src/main/jniLibs/.llama-rn.sha256",
       "legacyMarkerPath": "android/src/main/.llama-rn-android-jni-libs.sha256",
-      "sha256": null,
+      "sha256": "109d60602ef2c8f590766e20349a4f2cf6f11bee2b9289683cd8193991c5e42c",
       "platform": "android"
     },
     {
@@ -19,7 +19,7 @@
       "relativePath": "ios/rnllama.xcframework",
       "markerPath": "ios/rnllama.xcframework/.llama-rn.sha256",
       "legacyMarkerPath": "ios/.llama-rn-ios-xcframework.sha256",
-      "sha256": null,
+      "sha256": "3f6adf4769d2f6a54952ddd89031313ec7fc15d8a6e366489ba297b7d98bbffe",
       "platform": "ios"
     }
   ]
