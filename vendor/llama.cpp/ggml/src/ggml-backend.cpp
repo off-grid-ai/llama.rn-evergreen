@@ -838,7 +838,12 @@ static void ggml_backend_note_ran(ggml_backend_t backend, const struct ggml_cgra
             case GGML_OP_CONV_2D_DW:
             case GGML_OP_CONV_3D:
             case GGML_OP_CONV_TRANSPOSE_1D:
-            case GGML_OP_CONV_TRANSPOSE_2D: ops++; break;
+            case GGML_OP_CONV_TRANSPOSE_2D:
+            // attention and recurrent steps: heavy too, and a backend can leave just these to the processor
+            case GGML_OP_FLASH_ATTN_EXT:
+            case GGML_OP_SSM_CONV:
+            case GGML_OP_SSM_SCAN:
+            case GGML_OP_GATED_DELTA_NET: ops++; break;
             default: break;
         }
     }

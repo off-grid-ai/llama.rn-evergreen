@@ -110,7 +110,8 @@ extern "C" {
     GGML_API enum ggml_status ggml_backend_graph_compute_async(ggml_backend_t backend, struct ggml_cgraph * cgraph);
 
     // what this process really computed on, counted as graphs run: a JSON object of device name ->
-    // {"type", "description", "ops"}, where ops is the number of matrix products and convolutions.
+    // {"type", "description", "ops"}, where ops counts the heavy steps: matrix products, attention,
+    // convolutions and recurrent state.
     // returns the length needed without the terminating zero, like snprintf
     GGML_API size_t ggml_backend_ran_on(char * buf, size_t size);
 

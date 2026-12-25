@@ -1,0 +1,34 @@
+ran_on counts attention, recurrent and state steps too. A GPU can leave just these to the processor, and
+without them in the count the reply would still say it ran on the GPU alone.
+diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
+index 8279632c9..28c592f8d 100644
+--- a/ggml/include/ggml-backend.h
++++ b/ggml/include/ggml-backend.h
+@@ -110,7 +110,8 @@ extern "C" {
+     GGML_API enum ggml_status ggml_backend_graph_compute_async(ggml_backend_t backend, struct ggml_cgraph * cgraph);
+ 
+     // what this process really computed on, counted as graphs run: a JSON object of device name ->
+-    // {"type", "description", "ops"}, where ops is the number of matrix products and convolutions.
++    // {"type", "description", "ops"}, where ops counts the heavy steps: matrix products, attention,
++    // convolutions and recurrent state.
+     // returns the length needed without the terminating zero, like snprintf
+     GGML_API size_t ggml_backend_ran_on(char * buf, size_t size);
+ 
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 8be68fbcd..9e3e0a100 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -838,7 +838,12 @@ static void ggml_backend_note_ran(ggml_backend_t backend, const struct ggml_cgra
+             case GGML_OP_CONV_2D_DW:
+             case GGML_OP_CONV_3D:
+             case GGML_OP_CONV_TRANSPOSE_1D:
+-            case GGML_OP_CONV_TRANSPOSE_2D: ops++; break;
++            case GGML_OP_CONV_TRANSPOSE_2D:
++            // attention and recurrent steps: heavy too, and a backend can leave just these to the processor
++            case GGML_OP_FLASH_ATTN_EXT:
++            case GGML_OP_SSM_CONV:
++            case GGML_OP_SSM_SCAN:
++            case GGML_OP_GATED_DELTA_NET: ops++; break;
+             default: break;
+         }
+     }
