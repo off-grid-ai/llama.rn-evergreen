@@ -372,6 +372,14 @@ extern bool rnllama_verbose;
 #define LOG_WARNING(MSG, ...) log("WARNING", __func__, __LINE__, MSG, ##__VA_ARGS__)
 #define LOG_INFO(MSG, ...) log("INFO", __func__, __LINE__, MSG, ##__VA_ARGS__)
 
+// Whether a sliding-window (SWA) cache whose oldest position is pos_min has lost cells that evaluating position
+// pos_eval needs. That token attends to positions > pos_eval - n_swa, so a cache starting at pos_eval - n_swa + 1
+// is complete (a saved state keeps exactly n_swa cells). Same rule as llama-server's server_prompt::get_reuse.
+// pos_min == 0 means nothing was pruned.
+inline bool swa_window_lost(llama_pos pos_min, llama_pos pos_eval, int32_t n_swa) {
+    return pos_min < 0 || (pos_min > 0 && pos_min > pos_eval - n_swa + 1);
+}
+
 } // namespace rnllama
 
 #endif /* RNLLAMA_H */

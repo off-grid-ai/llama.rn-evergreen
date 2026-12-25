@@ -553,10 +553,9 @@ void llama_rn_context_completion::loadPrompt(const std::vector<std::string> &med
             if (n_swa > 0 && !is_recurrent_or_hybrid) {
                 const llama_pos frontier = llama_memory_seq_pos_max(kv, 0) + 1;
                 const llama_pos pos_min = llama_memory_seq_pos_min(kv, 0);
-                const llama_pos pos_min_thold = std::max<llama_pos>(0, n_past - n_swa);
-                if (frontier != n_past || pos_min < 0 || (pos_min > 0 && pos_min >= pos_min_thold)) {
-                    LOG_WARNING("SWA cache lost positions below %lld (pos_min=%lld, frontier=%lld, n_past=%lld), restoring a checkpoint or clearing",
-                        (long long) pos_min_thold, (long long) pos_min, (long long) frontier, (long long) n_past);
+                if (frontier != n_past || swa_window_lost(pos_min, n_past, n_swa)) {
+                    LOG_WARNING("SWA cache lost part of the window (pos_min=%lld, frontier=%lld, n_past=%lld, n_swa=%d), restoring a checkpoint or clearing",
+                        (long long) pos_min, (long long) frontier, (long long) n_past, n_swa);
                     cache_remove_success = false;
                 }
             }

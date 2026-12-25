@@ -717,8 +717,7 @@ llama_pos llama_rn_slot::reconcile_memory_to(llama_pos n_keep, bool tokens_have_
     }
 
     // SWA caches prune cells behind the attention window; resuming at n_keep
-    // needs positions [n_keep - n_swa, n_keep) present. Same threshold as
-    // llama.cpp's server (pos_min_thold); pos_min == 0 means nothing pruned.
+    // needs the window behind it present (see swa_window_lost).
     // Recurrent/hybrid models are exempt (their pos_min reflects the recurrent
     // tail, and their rollback safety is enforced by seq_rm itself).
     const bool is_recurrent_or_hybrid =
@@ -726,10 +725,9 @@ llama_pos llama_rn_slot::reconcile_memory_to(llama_pos n_keep, bool tokens_have_
     const int32_t n_swa = parent_ctx->params.swa_full ? 0 : llama_model_n_swa(mdl);
     if (n_swa > 0 && !is_recurrent_or_hybrid) {
         const llama_pos pos_min = llama_memory_seq_pos_min(kv, id);
-        const llama_pos pos_min_thold = std::max<llama_pos>(0, n_keep - n_swa);
-        if (pos_min < 0 || (pos_min > 0 && pos_min >= pos_min_thold)) {
-            LOG_WARNING("Slot %d: SWA cache lost positions below %lld (pos_min=%lld), clearing sequence for full reprocess",
-                       id, (long long)pos_min_thold, (long long)pos_min);
+        if (swa_window_lost(pos_min, n_keep, n_swa)) {
+            LOG_WARNING("Slot %d: SWA cache lost part of the window (pos_min=%lld, n_keep=%lld, n_swa=%d), clearing sequence for full reprocess",
+                       id, (long long)pos_min, (long long)n_keep, n_swa);
             llama_memory_seq_rm(kv, id, 0, -1);
             return 0;
         }

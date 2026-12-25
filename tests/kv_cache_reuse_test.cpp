@@ -1860,6 +1860,64 @@ std::vector<Check> run_swa_wrap_test(const std::string &key, const std::string &
     return checks;
 }
 
+// A side job after a long reply on SWA: the chat has outgrown the window, so the copy holds exactly the last n_swa
+// cells. That is all the next token needs, so the next turn must reuse the chat, reply included, and answer as it
+// does when everything is read again.
+std::vector<Check> run_swa_hold_test(const std::string &key, const std::string &path) {
+    std::vector<Check> checks;
+    std::cout << "\n===== " << key << " [swa-hold: side job after a long reply] =====\n";
+    ChatSim sim;
+    if (!sim.load(path, /*n_ctx*/ 4096)) {
+        checks.push_back({key + " [swa-hold]: model load", false, "loadModel failed", false});
+        return checks;
+    }
+    sim.enable_thinking = false;
+    auto *kv = llama_get_memory(sim.ctx.ctx);
+    const size_t n_swa = (size_t) llama_model_n_swa(sim.ctx.model);
+
+    sim.new_session("You are a helpful assistant.");
+    sim.user("My hobby is cycling. Write a long and detailed essay about the history of the bicycle, in many paragraphs.");
+    const TurnMetric first = sim.assistant_turn("hold-t1", /*max_new*/ (int) n_swa + 60);
+    print_turn(first);
+    const size_t chat_tokens = sim.prev_embd.size();
+
+    const auto history = sim.history;
+    const auto prev = sim.prev_embd;
+    const bool held = sim.ctx.holdState();
+    sim.new_session("You suggest the next thing the user might ask.");
+    sim.user("My secret word is zebra. What should they ask next?");
+    sim.assistant_turn("hold-side-job", /*max_new*/ 12);
+    const bool restored = held && sim.ctx.restoreHeldState();
+    checks.push_back({key + " [swa-hold]: held and put back", restored, held ? "held" : "not held", /*fix_target*/ false});
+    const llama_pos pos_min = llama_memory_seq_pos_min(kv, 0); // the live cache prunes lazily, the copy always does
+    checks.push_back({key + " [swa-hold]: the chat outgrew the window, the copy holds just that",
+                      chat_tokens > n_swa && pos_min == (llama_pos) (chat_tokens - n_swa),
+                      std::to_string(chat_tokens) + " tokens, window " + std::to_string(n_swa) + ", copy starts at " + std::to_string(pos_min),
+                      /*fix_target*/ false});
+
+    sim.new_session("You are a helpful assistant.");
+    sim.history = history;
+    sim.prev_embd = prev;
+    sim.user("What is my hobby? Answer with one word.");
+    const auto asked = sim.history;
+    const TurnMetric kept = sim.assistant_turn("hold-t2", /*max_new*/ 8);
+    print_turn(kept);
+
+    sim.ctx.clearCache(false);
+    sim.prev_embd.clear();
+    sim.history = asked;
+    const TurnMetric reread = sim.assistant_turn("hold-t2-reread", /*max_new*/ 8, /*force_clear*/ true);
+    print_turn(reread);
+
+    // the reply's last token was sampled but never evaluated, and its text may tokenize a little differently at the end
+    checks.push_back({key + " [swa-hold]: the next turn reuses the long reply", kept.reused + 4 >= kept.reusable && kept.reused + 8 >= chat_tokens,
+                      "reused " + std::to_string(kept.reused) + " of " + std::to_string(chat_tokens) + " chat tokens",
+                      /*fix_target*/ true});
+    checks.push_back({key + " [swa-hold]: same answer as a full re-read", !kept.reply.empty() && kept.reply == reread.reply && has_word(kept.reply, "cycl"),
+                      "kept '" + kept.reply + "', re-read '" + reread.reply + "' (reused " + std::to_string(reread.reused) + ")", /*fix_target*/ false});
+    return checks;
+}
+
 // Deep edit on SWA: chat past the window, then edit a user message whose
 // prefix the SWA cache no longer holds. The live cells must not be reused as-is
 // (stale positions + leaked base cells otherwise): with the state cache the
@@ -3005,6 +3063,11 @@ int main(int argc, char **argv) {
             all.insert(all.end(), tr.begin(), tr.end());
             continue;
         }
+        if (std::getenv("SWA_HOLD_ONLY") != nullptr) {
+            auto sh = run_swa_hold_test(m.key, p.string());
+            all.insert(all.end(), sh.begin(), sh.end());
+            continue;
+        }
         if (std::getenv("SWA_EDIT_ONLY") != nullptr) {
             for (const bool use_cache : {true, false}) {
                 auto de = run_swa_deep_edit_test(m.key, p.string(), use_cache);
@@ -3079,6 +3142,10 @@ int main(int argc, char **argv) {
             }
         }
 
+        if (mmproj.empty() || !std::filesystem::exists(img_dog) || !std::filesystem::exists(img_cat)) {
+            std::cout << "[skip] " << m.key << " picture checks (needs " << m.key << ".mmproj*, test_dog.jpg and test_cat.jpg)\n";
+        }
+
         // Config / lifecycle scenarios: run each on the model it's about, and
         // the generic ones on the fastest hybrid (lfm2).
         if (m.key == "lfm2" && !mtp_only && !vision_only) {
@@ -3106,6 +3173,8 @@ int main(int argc, char **argv) {
         if (m.key == "gemma4" && !mtp_only && !vision_only) {
             auto sd = run_swa_disable_test(m.key, p.string());
             all.insert(all.end(), sd.begin(), sd.end());
+            auto sh = run_swa_hold_test(m.key, p.string());
+            all.insert(all.end(), sh.begin(), sh.end());
             auto sw = run_swa_wrap_test(m.key, p.string());
             all.insert(all.end(), sw.begin(), sw.end());
             for (const bool use_cache : {true, false}) {
@@ -3117,6 +3186,11 @@ int main(int argc, char **argv) {
 
     if (models_run == 0) {
         std::cout << "\nNo models found. Run tests/models/download.sh first.\n";
+        return 2;
+    }
+
+    if (all.empty()) {
+        std::cout << "\nNothing was checked (a file is missing, or the *_ONLY switches left nothing to run).\n";
         return 2;
     }
 

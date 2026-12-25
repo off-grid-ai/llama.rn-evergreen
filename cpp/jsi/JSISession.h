@@ -67,8 +67,7 @@ namespace rnllama_jsi {
                 const int32_t n_swa = ctx->params.swa_full ? 0 : llama_model_n_swa(ctx->model);
                 if (n_swa > 0 && !is_recurrent_or_hybrid) {
                     const llama_pos pos_min = llama_memory_seq_pos_min(kv, 0);
-                    resumable = pos_min == 0 ||
-                                (pos_min > 0 && pos_min < std::max<llama_pos>(0, n_tokens - n_swa));
+                    resumable = !rnllama::swa_window_lost(pos_min, n_tokens, n_swa);
                 }
             }
         }

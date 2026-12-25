@@ -529,8 +529,8 @@ inline void llama_rn_context_mtmd::processMedia(
 
     // A successful removal is not sufficient on SWA models: the rollback may
     // land past the retained window (or empty the cache outright), leaving the
-    // resumed tail without its attention prefix. Same threshold as the slot
-    // reconcile path; pos_min == 0 means nothing was pruned. Recurrent/hybrid
+    // resumed tail without its attention prefix. Same rule as the slot
+    // reconcile path (swa_window_lost). Recurrent/hybrid
     // models are exempt (their pos_min reflects the recurrent tail, and their
     // reuse safety is already enforced by seq_rm itself). M-RoPE media
     // prefixes hold fewer time positions than placeholder tokens, so their
@@ -548,10 +548,9 @@ inline void llama_rn_context_mtmd::processMedia(
             clear_result = false;
         } else if (n_swa > 0 && !is_recurrent_or_hybrid) {
             const llama_pos pos_min = llama_memory_seq_pos_min(kv, seq_id);
-            const llama_pos pos_min_thold = std::max<llama_pos>(0, n_past - n_swa);
-            if (pos_min < 0 || (pos_min > 0 && pos_min >= pos_min_thold)) {
-                LOG_WARNING("[DEBUG] SWA cache lost positions below %lld (pos_min=%lld), discarding reuse",
-                            (long long) pos_min_thold, (long long) pos_min);
+            if (swa_window_lost(pos_min, frontier, n_swa)) {
+                LOG_WARNING("[DEBUG] SWA cache lost part of the window (pos_min=%lld, frontier=%lld, n_swa=%d), discarding reuse",
+                            (long long) pos_min, (long long) frontier, n_swa);
                 clear_result = false;
             }
         }
