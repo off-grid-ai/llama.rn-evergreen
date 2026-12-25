@@ -2597,7 +2597,12 @@ static const char * ggml_backend_opencl_buffer_type_get_name(ggml_backend_buffer
 
 static ggml_backend_buffer_t ggml_backend_opencl_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buffer_type, size_t size) {
     ggml_backend_opencl_context *backend_ctx = ggml_cl_init(buffer_type->device);
-    load_cl_kernels(backend_ctx);
+    try {
+        load_cl_kernels(backend_ctx);
+    } catch (const std::exception & e) {
+        GGML_LOG_ERROR("%s: this driver cannot build the OpenCL kernels: %s\n", __func__, e.what());
+        return nullptr;
+    }
 
     // clCreateBuffer returns -61 for size 0
     size = std::max(size, (size_t)1);
@@ -2780,8 +2785,17 @@ static ggml_backend_buffer_t ggml_backend_opencl_device_buffer_from_ptr(ggml_bac
 }
 
 static bool ggml_backend_opencl_device_supports_op(ggml_backend_dev_t dev, const struct ggml_tensor * op) {
-    ggml_cl_init(dev);
-    return ggml_opencl_supports_op(dev, op);
+    ggml_backend_opencl_context * backend_ctx = ggml_cl_init(dev);
+    if (backend_ctx && backend_ctx->unavailable_ops.test(op->op)) {
+        return false;
+    }
+    try {
+        return ggml_opencl_supports_op(dev, op);  // builds the kernels of a few ops when first asked
+    } catch (const std::exception & e) {
+        backend_ctx->unavailable_ops.set(op->op);
+        GGML_LOG_WARN("ggml_opencl: %s runs on the CPU: %s\n", ggml_op_name(op->op), e.what());
+        return false;
+    }
 }
 
 static bool ggml_backend_opencl_device_supports_buft(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft) {

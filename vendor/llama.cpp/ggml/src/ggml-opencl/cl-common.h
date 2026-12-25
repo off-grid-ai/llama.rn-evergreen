@@ -34,6 +34,7 @@ typedef const void * (*get_adreno_bin_kernel_func_t)(
 #include <inttypes.h>
 #include <string.h>
 
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -536,6 +537,8 @@ struct ggml_backend_opencl_context {
     bool kernels_loaded_pad = false;
     // rest of the kernels are currently always loaded in alloc_buffer.
     bool kernels_loaded = false;
+    // ops whose kernels this driver could not build; supports_op refuses them, so they run on the CPU.
+    std::bitset<GGML_OP_COUNT> unavailable_ops;
 
     std::string driver_version;
 

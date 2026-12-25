@@ -1,4 +1,6 @@
 #include "../cl-common.h"
+
+#include <stdexcept>
 #include "../ops.h"
 
 void ggml_cl_load_kernels_gated_delta_net(ggml_backend_opencl_context * backend_ctx) {
@@ -17,8 +19,7 @@ void ggml_cl_load_kernels_gated_delta_net(ggml_backend_opencl_context * backend_
         const int gdn_sizes[4] = { 16, 32, 64, 128 };
         const int sg_size = backend_ctx->gpu_family == GPU_FAMILY::ADRENO ? 64 : backend_ctx->gpu_family == GPU_FAMILY::INTEL ? 32 : -1;
         if (sg_size < 0) {
-            GGML_LOG_ERROR("Unsupported GPU Family: only Adreno and Intel are supported.\n");
-            exit(1);
+            throw std::runtime_error("gated_delta_net needs an Adreno or Intel GPU");
         }
 
         for (int si = 0; si < 4; si++) {
@@ -633,8 +634,7 @@ void ggml_cl_gated_delta_net_recurrent(ggml_backend_t backend, ggml_tensor * dst
     // Subgroup size is 64 for Adreno and 32 for Intel
     const int sg_size = backend_ctx->gpu_family == GPU_FAMILY::ADRENO ? 64 : backend_ctx->gpu_family == GPU_FAMILY::INTEL ? 32 : -1;
     if (sg_size < 0) {
-        GGML_LOG_ERROR("Unsupported GPU Family: only Adreno and Intel are supported.\n");
-        exit(1);
+        GGML_ABORT("gated_delta_net needs an Adreno or Intel GPU");
     }
 
     // For the subgroup-shuffle kernel, we can safely prefer 8 lanes/column for S_v>=128

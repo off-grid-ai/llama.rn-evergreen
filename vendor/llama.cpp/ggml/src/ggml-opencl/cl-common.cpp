@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <stdexcept>
 
 std::string read_file(const std::string &path) {
     std::ifstream ifs(path);
@@ -41,7 +42,7 @@ static cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev,
         if(err < 0) {
             if (build_err) { *build_err = err; }
             GGML_LOG_ERROR("OpenCL error creating program");
-            if (fatal) exit(1);
+            if (fatal) throw std::runtime_error("OpenCL could not create a program");
             return NULL;
         }
 
@@ -68,7 +69,8 @@ static cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev,
         free(program_log);
         clReleaseProgram(p);
         if (fatal) {
-            exit(1);
+            // never exit(): this runs inside the host application. load_cl_kernels() and its callers catch it.
+            throw std::runtime_error("OpenCL could not build a program");
         }
         return nullptr;
     }
@@ -166,7 +168,7 @@ cl_program build_program_from_binary(cl_context ctx, cl_device_id dev, const cha
     p = clCreateProgramWithBinary(ctx, 1, &dev, &bin_size, (const unsigned char**)&program_buffer, NULL, &err);
     if(err < 0) {
         GGML_LOG_ERROR("OpenCL error creating program from binary");
-        exit(1);
+        throw std::runtime_error("OpenCL could not create a program from its binary");
     }
 
     err = clBuildProgram(p, 0, NULL, compile_opts.c_str(), NULL, NULL);
@@ -177,7 +179,8 @@ cl_program build_program_from_binary(cl_context ctx, cl_device_id dev, const cha
         clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, log_size + 1, program_log, NULL);
         GGML_LOG_ERROR("ggml_opencl: kernel compile error:\n\n%s\n", program_log);
         free(program_log);
-        exit(1);
+        clReleaseProgram(p);
+        throw std::runtime_error("OpenCL could not build a program from its binary");
     }
 
     return p;
@@ -901,6 +904,17 @@ std::string ggml_opencl_make_compile_opts(const ggml_backend_opencl_context * ba
     return compile_opts;
 }
 
+// Loads the kernels of one op that most models never use. If the driver cannot build them, only that op
+// leaves the GPU.
+static void load_cl_kernels_optional(ggml_backend_opencl_context * backend_ctx, ggml_op op, void (*load)(ggml_backend_opencl_context *)) {
+    try {
+        load(backend_ctx);
+    } catch (const std::exception & e) {
+        backend_ctx->unavailable_ops.set(op);
+        GGML_LOG_WARN("ggml_opencl: %s runs on the CPU: %s\n", ggml_op_name(op), e.what());
+    }
+}
+
 void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
     if (backend_ctx->kernels_loaded) {
         return;
@@ -919,11 +933,11 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
     ggml_cl_load_kernels_gelu(backend_ctx);
     ggml_cl_load_kernels_glu(backend_ctx);
     ggml_cl_load_kernels_get_rows(backend_ctx);
-    ggml_cl_load_kernels_solve_tri(backend_ctx);
-    ggml_cl_load_kernels_im2col(backend_ctx);
-    ggml_cl_load_kernels_im2col_3d(backend_ctx);
-    ggml_cl_load_kernels_col2im_1d(backend_ctx);
-    ggml_cl_load_kernels_pool_2d(backend_ctx);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_SOLVE_TRI, ggml_cl_load_kernels_solve_tri);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_IM2COL, ggml_cl_load_kernels_im2col);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_IM2COL_3D, ggml_cl_load_kernels_im2col_3d);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_COL2IM_1D, ggml_cl_load_kernels_col2im_1d);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_POOL_2D, ggml_cl_load_kernels_pool_2d);
     ggml_cl_load_kernels_mul_mat(backend_ctx);
     ggml_cl_load_kernels_mul(backend_ctx);
     ggml_cl_load_kernels_norm(backend_ctx);
@@ -941,9 +955,9 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
     ggml_cl_load_kernels_sub(backend_ctx);
     ggml_cl_load_kernels_dsv4_hc(backend_ctx);
     ggml_cl_load_kernels_sum_rows(backend_ctx);
-    ggml_cl_load_kernels_cumsum(backend_ctx);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_CUMSUM, ggml_cl_load_kernels_cumsum);
     ggml_cl_load_kernels_sigmoid(backend_ctx);
-    ggml_cl_load_kernels_group_norm(backend_ctx);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_GROUP_NORM, ggml_cl_load_kernels_group_norm);
     ggml_cl_load_kernels_repeat(backend_ctx);
     ggml_cl_load_kernels_pad(backend_ctx);
     ggml_cl_load_kernels_tanh(backend_ctx);
@@ -953,18 +967,18 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
     ggml_cl_load_kernels_abs(backend_ctx);
     ggml_cl_load_kernels_xielu(backend_ctx);
     ggml_cl_load_kernels_softplus(backend_ctx);
-    ggml_cl_load_kernels_upscale(backend_ctx);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_UPSCALE, ggml_cl_load_kernels_upscale);
     ggml_cl_load_kernels_concat(backend_ctx);
-    ggml_cl_load_kernels_timestep_embedding(backend_ctx);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_TIMESTEP_EMBEDDING, ggml_cl_load_kernels_timestep_embedding);
     ggml_cl_load_kernels_set_rows(backend_ctx);
-    ggml_cl_load_kernels_conv_2d(backend_ctx);
-    ggml_cl_load_kernels_conv_2d_dw(backend_ctx);
-    ggml_cl_load_kernels_conv_3d(backend_ctx);
-    ggml_cl_load_kernels_ssm_conv(backend_ctx);
-    ggml_cl_load_kernels_ssm_scan(backend_ctx);
-    ggml_cl_load_kernels_gated_delta_net(backend_ctx);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_CONV_2D, ggml_cl_load_kernels_conv_2d);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_CONV_2D_DW, ggml_cl_load_kernels_conv_2d_dw);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_CONV_3D, ggml_cl_load_kernels_conv_3d);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_SSM_CONV, ggml_cl_load_kernels_ssm_conv);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_SSM_SCAN, ggml_cl_load_kernels_ssm_scan);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_GATED_DELTA_NET, ggml_cl_load_kernels_gated_delta_net);
     ggml_cl_load_kernels_lightning_indexer(backend_ctx);
-    ggml_cl_load_kernels_top_k(backend_ctx);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_TOP_K, ggml_cl_load_kernels_top_k);
     ggml_cl_load_kernels_top_k_mask(backend_ctx);
     ggml_cl_load_kernels_mul_mat_id(backend_ctx);
     ggml_cl_load_kernels_mul_mat_adreno(backend_ctx);

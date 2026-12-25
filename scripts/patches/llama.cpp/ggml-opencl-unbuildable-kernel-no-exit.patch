@@ -1,0 +1,218 @@
+A kernel the phone's driver cannot build no longer exits the app. Loading a model on the Galaxy S24 (Adreno 750,
+compiler E031.42.23.12) called exit(1) inside the conv_3d loader. Now an op most models never use moves to the CPU,
+and a kernel every model needs makes the load fail, so the app can fall back.
+diff --git a/ggml/src/ggml-opencl/cl-common.cpp b/ggml/src/ggml-opencl/cl-common.cpp
+index f041ac365..641d3407d 100644
+--- a/ggml/src/ggml-opencl/cl-common.cpp
++++ b/ggml/src/ggml-opencl/cl-common.cpp
+@@ -5,6 +5,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <fstream>
++#include <stdexcept>
+ 
+ std::string read_file(const std::string &path) {
+     std::ifstream ifs(path);
+@@ -41,7 +42,7 @@ static cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev,
+         if(err < 0) {
+             if (build_err) { *build_err = err; }
+             GGML_LOG_ERROR("OpenCL error creating program");
+-            if (fatal) exit(1);
++            if (fatal) throw std::runtime_error("OpenCL could not create a program");
+             return NULL;
+         }
+ 
+@@ -68,7 +69,8 @@ static cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev,
+         free(program_log);
+         clReleaseProgram(p);
+         if (fatal) {
+-            exit(1);
++            // never exit(): this runs inside the host application. load_cl_kernels() and its callers catch it.
++            throw std::runtime_error("OpenCL could not build a program");
+         }
+         return nullptr;
+     }
+@@ -166,7 +168,7 @@ cl_program build_program_from_binary(cl_context ctx, cl_device_id dev, const cha
+     p = clCreateProgramWithBinary(ctx, 1, &dev, &bin_size, (const unsigned char**)&program_buffer, NULL, &err);
+     if(err < 0) {
+         GGML_LOG_ERROR("OpenCL error creating program from binary");
+-        exit(1);
++        throw std::runtime_error("OpenCL could not create a program from its binary");
+     }
+ 
+     err = clBuildProgram(p, 0, NULL, compile_opts.c_str(), NULL, NULL);
+@@ -177,7 +179,8 @@ cl_program build_program_from_binary(cl_context ctx, cl_device_id dev, const cha
+         clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, log_size + 1, program_log, NULL);
+         GGML_LOG_ERROR("ggml_opencl: kernel compile error:\n\n%s\n", program_log);
+         free(program_log);
+-        exit(1);
++        clReleaseProgram(p);
++        throw std::runtime_error("OpenCL could not build a program from its binary");
+     }
+ 
+     return p;
+@@ -901,6 +904,17 @@ std::string ggml_opencl_make_compile_opts(const ggml_backend_opencl_context * ba
+     return compile_opts;
+ }
+ 
++// Loads the kernels of one op that most models never use. If the driver cannot build them, only that op
++// leaves the GPU.
++static void load_cl_kernels_optional(ggml_backend_opencl_context * backend_ctx, ggml_op op, void (*load)(ggml_backend_opencl_context *)) {
++    try {
++        load(backend_ctx);
++    } catch (const std::exception & e) {
++        backend_ctx->unavailable_ops.set(op);
++        GGML_LOG_WARN("ggml_opencl: %s runs on the CPU: %s\n", ggml_op_name(op), e.what());
++    }
++}
++
+ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
+     if (backend_ctx->kernels_loaded) {
+         return;
+@@ -919,11 +933,11 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
+     ggml_cl_load_kernels_gelu(backend_ctx);
+     ggml_cl_load_kernels_glu(backend_ctx);
+     ggml_cl_load_kernels_get_rows(backend_ctx);
+-    ggml_cl_load_kernels_solve_tri(backend_ctx);
+-    ggml_cl_load_kernels_im2col(backend_ctx);
+-    ggml_cl_load_kernels_im2col_3d(backend_ctx);
+-    ggml_cl_load_kernels_col2im_1d(backend_ctx);
+-    ggml_cl_load_kernels_pool_2d(backend_ctx);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_SOLVE_TRI, ggml_cl_load_kernels_solve_tri);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_IM2COL, ggml_cl_load_kernels_im2col);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_IM2COL_3D, ggml_cl_load_kernels_im2col_3d);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_COL2IM_1D, ggml_cl_load_kernels_col2im_1d);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_POOL_2D, ggml_cl_load_kernels_pool_2d);
+     ggml_cl_load_kernels_mul_mat(backend_ctx);
+     ggml_cl_load_kernels_mul(backend_ctx);
+     ggml_cl_load_kernels_norm(backend_ctx);
+@@ -941,9 +955,9 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
+     ggml_cl_load_kernels_sub(backend_ctx);
+     ggml_cl_load_kernels_dsv4_hc(backend_ctx);
+     ggml_cl_load_kernels_sum_rows(backend_ctx);
+-    ggml_cl_load_kernels_cumsum(backend_ctx);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_CUMSUM, ggml_cl_load_kernels_cumsum);
+     ggml_cl_load_kernels_sigmoid(backend_ctx);
+-    ggml_cl_load_kernels_group_norm(backend_ctx);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_GROUP_NORM, ggml_cl_load_kernels_group_norm);
+     ggml_cl_load_kernels_repeat(backend_ctx);
+     ggml_cl_load_kernels_pad(backend_ctx);
+     ggml_cl_load_kernels_tanh(backend_ctx);
+@@ -953,18 +967,18 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
+     ggml_cl_load_kernels_abs(backend_ctx);
+     ggml_cl_load_kernels_xielu(backend_ctx);
+     ggml_cl_load_kernels_softplus(backend_ctx);
+-    ggml_cl_load_kernels_upscale(backend_ctx);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_UPSCALE, ggml_cl_load_kernels_upscale);
+     ggml_cl_load_kernels_concat(backend_ctx);
+-    ggml_cl_load_kernels_timestep_embedding(backend_ctx);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_TIMESTEP_EMBEDDING, ggml_cl_load_kernels_timestep_embedding);
+     ggml_cl_load_kernels_set_rows(backend_ctx);
+-    ggml_cl_load_kernels_conv_2d(backend_ctx);
+-    ggml_cl_load_kernels_conv_2d_dw(backend_ctx);
+-    ggml_cl_load_kernels_conv_3d(backend_ctx);
+-    ggml_cl_load_kernels_ssm_conv(backend_ctx);
+-    ggml_cl_load_kernels_ssm_scan(backend_ctx);
+-    ggml_cl_load_kernels_gated_delta_net(backend_ctx);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_CONV_2D, ggml_cl_load_kernels_conv_2d);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_CONV_2D_DW, ggml_cl_load_kernels_conv_2d_dw);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_CONV_3D, ggml_cl_load_kernels_conv_3d);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_SSM_CONV, ggml_cl_load_kernels_ssm_conv);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_SSM_SCAN, ggml_cl_load_kernels_ssm_scan);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_GATED_DELTA_NET, ggml_cl_load_kernels_gated_delta_net);
+     ggml_cl_load_kernels_lightning_indexer(backend_ctx);
+-    ggml_cl_load_kernels_top_k(backend_ctx);
++    load_cl_kernels_optional(backend_ctx, GGML_OP_TOP_K, ggml_cl_load_kernels_top_k);
+     ggml_cl_load_kernels_top_k_mask(backend_ctx);
+     ggml_cl_load_kernels_mul_mat_id(backend_ctx);
+     ggml_cl_load_kernels_mul_mat_adreno(backend_ctx);
+diff --git a/ggml/src/ggml-opencl/cl-common.h b/ggml/src/ggml-opencl/cl-common.h
+index 076d54917..eb9ba53bb 100644
+--- a/ggml/src/ggml-opencl/cl-common.h
++++ b/ggml/src/ggml-opencl/cl-common.h
+@@ -34,6 +34,7 @@ typedef const void * (*get_adreno_bin_kernel_func_t)(
+ #include <inttypes.h>
+ #include <string.h>
+ 
++#include <bitset>
+ #include <cstddef>
+ #include <cstdint>
+ #include <limits>
+@@ -536,6 +537,8 @@ struct ggml_backend_opencl_context {
+     bool kernels_loaded_pad = false;
+     // rest of the kernels are currently always loaded in alloc_buffer.
+     bool kernels_loaded = false;
++    // ops whose kernels this driver could not build; supports_op refuses them, so they run on the CPU.
++    std::bitset<GGML_OP_COUNT> unavailable_ops;
+ 
+     std::string driver_version;
+ 
+diff --git a/ggml/src/ggml-opencl/ggml-opencl.cpp b/ggml/src/ggml-opencl/ggml-opencl.cpp
+index 6a2839297..38bab2e25 100644
+--- a/ggml/src/ggml-opencl/ggml-opencl.cpp
++++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
+@@ -2597,7 +2597,12 @@ static const char * ggml_backend_opencl_buffer_type_get_name(ggml_backend_buffer
+ 
+ static ggml_backend_buffer_t ggml_backend_opencl_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buffer_type, size_t size) {
+     ggml_backend_opencl_context *backend_ctx = ggml_cl_init(buffer_type->device);
+-    load_cl_kernels(backend_ctx);
++    try {
++        load_cl_kernels(backend_ctx);
++    } catch (const std::exception & e) {
++        GGML_LOG_ERROR("%s: this driver cannot build the OpenCL kernels: %s\n", __func__, e.what());
++        return nullptr;
++    }
+ 
+     // clCreateBuffer returns -61 for size 0
+     size = std::max(size, (size_t)1);
+@@ -2780,8 +2785,17 @@ static ggml_backend_buffer_t ggml_backend_opencl_device_buffer_from_ptr(ggml_bac
+ }
+ 
+ static bool ggml_backend_opencl_device_supports_op(ggml_backend_dev_t dev, const struct ggml_tensor * op) {
+-    ggml_cl_init(dev);
+-    return ggml_opencl_supports_op(dev, op);
++    ggml_backend_opencl_context * backend_ctx = ggml_cl_init(dev);
++    if (backend_ctx && backend_ctx->unavailable_ops.test(op->op)) {
++        return false;
++    }
++    try {
++        return ggml_opencl_supports_op(dev, op);  // builds the kernels of a few ops when first asked
++    } catch (const std::exception & e) {
++        backend_ctx->unavailable_ops.set(op->op);
++        GGML_LOG_WARN("ggml_opencl: %s runs on the CPU: %s\n", ggml_op_name(op->op), e.what());
++        return false;
++    }
+ }
+ 
+ static bool ggml_backend_opencl_device_supports_buft(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft) {
+diff --git a/ggml/src/ggml-opencl/ops/gated_delta_net.cpp b/ggml/src/ggml-opencl/ops/gated_delta_net.cpp
+index 4e666073c..22f6354ea 100644
+--- a/ggml/src/ggml-opencl/ops/gated_delta_net.cpp
++++ b/ggml/src/ggml-opencl/ops/gated_delta_net.cpp
+@@ -1,4 +1,6 @@
+ #include "../cl-common.h"
++
++#include <stdexcept>
+ #include "../ops.h"
+ 
+ void ggml_cl_load_kernels_gated_delta_net(ggml_backend_opencl_context * backend_ctx) {
+@@ -17,8 +19,7 @@ void ggml_cl_load_kernels_gated_delta_net(ggml_backend_opencl_context * backend_
+         const int gdn_sizes[4] = { 16, 32, 64, 128 };
+         const int sg_size = backend_ctx->gpu_family == GPU_FAMILY::ADRENO ? 64 : backend_ctx->gpu_family == GPU_FAMILY::INTEL ? 32 : -1;
+         if (sg_size < 0) {
+-            GGML_LOG_ERROR("Unsupported GPU Family: only Adreno and Intel are supported.\n");
+-            exit(1);
++            throw std::runtime_error("gated_delta_net needs an Adreno or Intel GPU");
+         }
+ 
+         for (int si = 0; si < 4; si++) {
+@@ -633,8 +634,7 @@ void ggml_cl_gated_delta_net_recurrent(ggml_backend_t backend, ggml_tensor * dst
+     // Subgroup size is 64 for Adreno and 32 for Intel
+     const int sg_size = backend_ctx->gpu_family == GPU_FAMILY::ADRENO ? 64 : backend_ctx->gpu_family == GPU_FAMILY::INTEL ? 32 : -1;
+     if (sg_size < 0) {
+-        GGML_LOG_ERROR("Unsupported GPU Family: only Adreno and Intel are supported.\n");
+-        exit(1);
++        GGML_ABORT("gated_delta_net needs an Adreno or Intel GPU");
+     }
+ 
+     // For the subgroup-shuffle kernel, we can safely prefer 8 lanes/column for S_v>=128
