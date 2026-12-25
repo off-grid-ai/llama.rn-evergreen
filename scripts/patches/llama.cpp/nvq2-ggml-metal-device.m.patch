@@ -1,0 +1,17 @@
+OGAI-E NVQ2: Metal has no kernels for it, so it says no and the layer stays on the CPU.
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -1648,6 +1648,13 @@ static bool ggml_metal_supports_cpy_type(enum ggml_type tsrc, enum ggml_type tds
+ }
+ 
+ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_tensor * op) {
++    // NVQ2 has no kernels here; the types below that are not listed would be accepted
++    for (size_t i = 0; i < GGML_MAX_SRC; ++i) {
++        if (op->src[i] != NULL && op->src[i]->type == GGML_TYPE_NVQ2) {
++            return false;
++        }
++    }
++
+     const bool has_simdgroup_mm        = dev->props.has_simdgroup_mm;
+     const bool has_simdgroup_reduction = dev->props.has_simdgroup_reduction;
+     const bool has_bfloat              = dev->props.has_bfloat;
