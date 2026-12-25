@@ -276,7 +276,7 @@
     "jsSrcsDir": "src"
   },
   "offgrid": {
-    "llamaCpp": "b12973",
+    "llamaCpp": "b13705",
     "engineBridge": "de52fa7c38dafb30830b355a2de26fc67e05a5dd9a668d162aa4a29b380ac572"
   }
 }
