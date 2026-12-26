@@ -43,6 +43,7 @@ set(RNLLAMA_VARIANT_MACROS
     GGML_OPENCL_EMBED_KERNELS
     GGML_OPENCL_SOA_Q
     GGML_OPENCL_TARGET_VERSION
+    GGML_USE_VULKAN
 )
 string(REPLACE ";" "|" variant_macro_regex "${RNLLAMA_VARIANT_MACROS}")
 
@@ -106,6 +107,38 @@ if (NOT RNLLAMA_THINLTO_CACHE_DIR)
     set(RNLLAMA_THINLTO_CACHE_DIR "${CMAKE_BINARY_DIR}/thinlto-cache")
 endif()
 message(STATUS "rnllama: ThinLTO cache at ${RNLLAMA_THINLTO_CACHE_DIR}")
+
+# Vulkan for phones without an Adreno GPU (Mali, PowerVR, Xclipse): upstream's own ggml-vulkan build,
+# linked into every variant named *_vulkan. Its shaders are compiled on the phone, by the Shaderc it links.
+function(rnllama_add_vulkan)
+    if (TARGET ggml-vulkan)
+        return()
+    endif()
+    include(FetchContent)
+    FetchContent_Declare(vulkan_headers
+        URL "https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/refs/tags/v1.4.370"
+        URL_HASH "SHA256=7d26bdd22ada1173c8c537d6bea68e31a2bad9a019419d4572f24a1614d98e87"
+        SOURCE_SUBDIR unused)
+    FetchContent_MakeAvailable(vulkan_headers)
+    # The NDK has libvulkan.so with the Vulkan 1.1 calls ggml uses from API 28, above the minimum API of this build.
+    set(Vulkan_INCLUDE_DIR "${vulkan_headers_SOURCE_DIR}/include" CACHE PATH "" FORCE)
+    # Phones below API 28 (Vulkan 1.1) fail to load a *_vulkan library, and RNLlama.java then loads the CPU one.
+    set(vulkan_lib "${ANDROID_TOOLCHAIN_ROOT}/sysroot/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}/28/libvulkan.so")
+    if (NOT EXISTS "${vulkan_lib}")
+        message(FATAL_ERROR "rnllama: no NDK libvulkan.so at ${vulkan_lib}")
+    endif()
+    set(Vulkan_LIBRARY "${vulkan_lib}" CACHE FILEPATH "" FORCE)
+    find_package(Threads REQUIRED)
+    # ggml-vulkan names install folders; nothing here is installed.
+    include(GNUInstallDirs)
+    # What ggml/src/CMakeLists.txt provides to its backends.
+    function(ggml_add_backend_library backend)
+        add_library(${backend} STATIC ${ARGN})
+        target_compile_options(${backend} PRIVATE ${RNLLAMA_COMPILE_OPTIONS})
+        set_target_properties(${backend} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endfunction()
+    add_subdirectory(${RNLLAMA_LLAMA_CPP_DIR}/ggml/src/ggml-vulkan ${CMAKE_CURRENT_BINARY_DIR}/ggml-vulkan EXCLUDE_FROM_ALL)
+endfunction()
 
 function(build_rnllama_library target_name arch cpu_flags)
     rnllama_variant_enabled(${target_name} VARIANT_ENABLED)
@@ -294,6 +327,12 @@ function(build_rnllama_library target_name arch cpu_flags)
         )
     endif ()
 
+    if (${target_name} MATCHES ".*_vulkan$")
+        rnllama_add_vulkan()
+        target_compile_options(${variant_objects} PRIVATE -DGGML_USE_VULKAN)
+        target_link_libraries(${target_name} PRIVATE ggml-vulkan)
+    endif ()
+
     target_link_options(${target_name} PRIVATE -Wl,--gc-sections)
     # ggml/llama symbols keep upstream names. Bind this library's own references
     # at link time so a second ggml copy in the process (e.g. whisper.rn) can
@@ -323,6 +362,9 @@ if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
     build_rnllama_library("rnllama_v8_2_dotprod" "arm" "-march=armv8.2-a+dotprod")
     build_rnllama_library("rnllama_v8_2_i8mm" "arm" "-march=armv8.2-a+i8mm")
     build_rnllama_library("rnllama_v8_2_dotprod_i8mm" "arm" "-march=armv8.2-a+dotprod+i8mm")
+    build_rnllama_library("rnllama_v8_2_dotprod_opencl" "arm" "-march=armv8.2-a+dotprod")
+    build_rnllama_library("rnllama_v8_2_dotprod_vulkan" "arm" "-march=armv8.2-a+dotprod")
+    build_rnllama_library("rnllama_v8_2_dotprod_i8mm_vulkan" "arm" "-march=armv8.2-a+dotprod+i8mm")
     build_rnllama_library("rnllama_v8_2_dotprod_i8mm_hexagon_opencl" "arm" "-march=armv8.2-a+dotprod+i8mm")
 
 elseif (ANDROID_ABI AND ANDROID_ABI STREQUAL "x86_64")

@@ -170,6 +170,9 @@ struct llama_rn_context {
     std::vector<llama_token> eog_tokens;
     common_init_result_ptr llama_init;
     llama_context *ctx = nullptr;
+    // Set by loadModel when a GPU was asked for but the model runs on the CPU, with why ("Ran on the CPU:
+    // the Vulkan GPU failed to run this model (...)"); empty otherwise.
+    std::string gpu_fallback_reason;
     common_chat_templates_ptr templates;
     int n_ctx = 0;
 

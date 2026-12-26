@@ -276,6 +276,28 @@ public class RNLlama {
           }
         }
 
+        if (!jniLoaded && hasDotProd && !hasI8mm && hasAdreno) {
+          // Snapdragon phones without i8mm (Cortex-A76/A78 class, e.g. 778G, 6 Gen 1-3): the Adreno GPU through
+          // OpenCL, which the hexagon_opencl library above needs i8mm for. The app measures it against the CPU.
+          if (tryLoadLibrary("rnllama_jni_v8_2_dotprod_opencl")) {
+            jniLoaded = true;
+            loadedLib = "rnllama_jni_v8_2_dotprod_opencl";
+          }
+        }
+
+        if (!jniLoaded && hasDotProd && !hasAdreno && Build.VERSION.SDK_INT >= 28) {
+          // Mali, PowerVR and Xclipse GPUs run through Vulkan (1.1, from Android 9). Adreno stays off it: its
+          // driver fails ggml's Vulkan shaders. A Vulkan failure at load runs the model on the CPU and says so.
+          // Literal names: scripts/build-android.sh checks every one it finds here was built.
+          if (hasI8mm && tryLoadLibrary("rnllama_jni_v8_2_dotprod_i8mm_vulkan")) {
+            jniLoaded = true;
+            loadedLib = "rnllama_jni_v8_2_dotprod_i8mm_vulkan";
+          } else if (!hasI8mm && tryLoadLibrary("rnllama_jni_v8_2_dotprod_vulkan")) {
+            jniLoaded = true;
+            loadedLib = "rnllama_jni_v8_2_dotprod_vulkan";
+          }
+        }
+
         if (!jniLoaded && hasDotProd && hasI8mm) {
           if (tryLoadLibrary("rnllama_jni_v8_2_dotprod_i8mm")) {
             jniLoaded = true;

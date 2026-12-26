@@ -19,7 +19,9 @@
 #if !defined(_MSC_VER)
 #include <cxxabi.h>
 #endif
+#include <cstring>
 #include <fstream>
+#include <mutex>
 #include <typeinfo>
 
 #if defined(__ANDROID__)
@@ -666,6 +668,118 @@ llama_rn_context::~llama_rn_context() {
     releaseVocoder();
 }
 
+// ---- Vulkan safety (Mali, PowerVR, Xclipse phones) ---------------------------------------------
+// A Vulkan driver can refuse one of ggml's shaders the first time a model runs (seen on Adreno: "compute
+// pipeline creation failed ... vk::UnknownError"). ggml-vulkan builds its pipelines when a graph first needs
+// them, so the refusal is an exception during the load's warm-up runs. loadModel then loads the model again
+// on the CPU and says why in gpu_fallback_reason: never an abort, never a silent fallback. A Vulkan device
+// that failed once is not used again in this run of the app.
+static std::mutex g_vulkan_failure_mutex;
+static std::string g_vulkan_failure;
+
+static bool is_vulkan_device(ggml_backend_dev_t dev) {
+    if (dev == nullptr) return false;
+    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+    const char * name = reg != nullptr ? ggml_backend_reg_name(reg) : nullptr;
+    return name != nullptr && strcmp(name, "Vulkan") == 0;
+}
+
+static bool is_adreno_vulkan_device(ggml_backend_dev_t dev) {
+    if (!is_vulkan_device(dev)) return false;
+    const char * desc = ggml_backend_dev_description(dev);
+    return desc != nullptr && strstr(desc, "Adreno") != nullptr;
+}
+
+// The GPUs this load can put work on: the listed ones, or every GPU when the list is empty (llama.cpp's
+// own pick). A listed GPU counts even with no layers on it, since big batches can still go there (op offload).
+static std::vector<ggml_backend_dev_t> load_gpus(const common_params & p) {
+    std::vector<ggml_backend_dev_t> gpus;
+    if (p.devices.empty()) {
+        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+            if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) gpus.push_back(dev);
+        }
+    } else {
+        for (auto dev : p.devices) {
+            if (dev != nullptr) gpus.push_back(dev);
+        }
+    }
+    return gpus;
+}
+
+static bool load_uses_vulkan(const common_params & p, bool adreno_only = false) {
+    for (auto dev : load_gpus(p)) {
+        if (adreno_only ? is_adreno_vulkan_device(dev) : is_vulkan_device(dev)) return true;
+    }
+    return false;
+}
+
+// Takes Vulkan devices (all, or only Adreno ones) off the load. The list stays null-terminated, so an empty
+// one means the CPU alone and llama.cpp does not fall back to its own GPU pick.
+static void drop_vulkan_devices(common_params & p, bool adreno_only) {
+    std::vector<ggml_backend_dev_t> kept;
+    for (auto dev : load_gpus(p)) {
+        if (adreno_only ? is_adreno_vulkan_device(dev) : is_vulkan_device(dev)) continue;
+        kept.push_back(dev);
+    }
+    kept.push_back(nullptr);
+    p.devices = kept;
+}
+
+// Builds the Vulkan pipelines a reply needs, so a driver that refuses one fails here, at load, where the CPU
+// can take over, and not in the middle of a reply: one full batch (prompt processing), then one token
+// (generation). common_init's own warm-up runs only one or two tokens.
+static void warm_up_vulkan(llama_context * lctx) {
+    const llama_model * model = llama_get_model(lctx);
+    if (!llama_model_has_decoder(model) || llama_model_has_encoder(model)) return;
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    llama_token tok = llama_vocab_bos(vocab);
+    if (tok == LLAMA_TOKEN_NULL) tok = 0;
+    const int n_full = std::max(1, std::min({ (int) llama_n_batch(lctx), (int) llama_n_ubatch(lctx),
+                                              (int) llama_n_ctx(lctx) / 2, 512 }));
+    for (int n : { n_full, 1 }) {
+        llama_batch batch = llama_batch_init(n, 0, 1);
+        for (int i = 0; i < n; ++i) {
+            batch.token[i] = tok;
+            batch.pos[i] = i;
+            batch.n_seq_id[i] = 1;
+            batch.seq_id[i][0] = 0;
+            batch.logits[i] = i == n - 1;
+        }
+        batch.n_tokens = n;
+        const int32_t rc = llama_decode(lctx, batch);
+        llama_batch_free(batch);
+        llama_memory_clear(llama_get_memory(lctx), true);
+        if (rc < 0) {
+            throw std::runtime_error("the Vulkan warm-up run failed (llama_decode " + std::to_string(rc) + ")");
+        }
+    }
+    llama_synchronize(lctx);
+    llama_perf_context_reset(lctx);
+}
+
+// A side model (picture projector, vocoder) that asks for the GPU picks its own backend, Vulkan on Mali phones:
+// after a Vulkan failure in this run, or on an Adreno phone where only Vulkan is there, it stays on the CPU.
+static bool side_model_gpu_ok(bool use_gpu, const char * what) {
+    if (!use_gpu) return false;
+    std::string earlier;
+    {
+        std::lock_guard<std::mutex> lock(g_vulkan_failure_mutex);
+        earlier = g_vulkan_failure;
+    }
+    bool vulkan = false, adreno = false;
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        vulkan = vulkan || is_vulkan_device(dev);
+        adreno = adreno || is_adreno_vulkan_device(dev);
+    }
+    if (vulkan && (!earlier.empty() || adreno)) {
+        LOG_WARNING("%s runs on the CPU: %s", what, adreno ? "Vulkan is not used on an Adreno GPU" : ("the Vulkan GPU failed earlier in this run (" + earlier + ")").c_str());
+        return false;
+    }
+    return true;
+}
+
 bool llama_rn_context::loadModel(common_params &params_)
 {
     removeLoraAdapters();
@@ -688,7 +802,47 @@ bool llama_rn_context::loadModel(common_params &params_)
         LOG_INFO("Using n_parallel: %d (enables up to %d parallel slots)", params.n_parallel, params.n_parallel);
     }
 
-    llama_init = common_init_from_params(params);
+    gpu_fallback_reason.clear();
+    if (load_uses_vulkan(params)) {
+        std::string earlier;
+        {
+            std::lock_guard<std::mutex> lock(g_vulkan_failure_mutex);
+            earlier = g_vulkan_failure;
+        }
+        if (!earlier.empty()) {
+            drop_vulkan_devices(params, false);
+            gpu_fallback_reason = "Ran on the CPU: the Vulkan GPU failed earlier in this run (" + earlier + ")";
+            LOG_WARNING("%s", gpu_fallback_reason.c_str());
+        } else if (load_uses_vulkan(params, true)) {
+            // Adreno drivers fail ggml's Vulkan shaders. RNLlama.java keeps the Vulkan library off Snapdragon
+            // phones; this holds if its hint misses one.
+            drop_vulkan_devices(params, true);
+            LOG_WARNING("Vulkan is not used on an Adreno GPU");
+        }
+    }
+
+    const bool vulkan_load = load_uses_vulkan(params);
+    if (vulkan_load) {
+        try {
+            llama_init = common_init_from_params(params);
+            if (llama_init != nullptr && llama_init->context() != nullptr) {
+                warm_up_vulkan(llama_init->context());
+            }
+        } catch (const std::exception & e) {
+            const std::string what = e.what();
+            {
+                std::lock_guard<std::mutex> lock(g_vulkan_failure_mutex);
+                g_vulkan_failure = what;
+            }
+            gpu_fallback_reason = "Ran on the CPU: the Vulkan GPU failed to run this model (" + what + ")";
+            LOG_ERROR("%s; loading it again on the CPU", gpu_fallback_reason.c_str());
+            llama_init.reset();
+            drop_vulkan_devices(params, false);
+            llama_init = common_init_from_params(params);
+        }
+    } else {
+        llama_init = common_init_from_params(params);
+    }
     model = llama_init != nullptr ? llama_init->model() : nullptr;
     ctx = llama_init != nullptr ? llama_init->context() : nullptr;
 
@@ -717,6 +871,12 @@ bool llama_rn_context::loadModel(common_params &params_)
         const auto & draft_params = params.speculative.draft;
         common_params params_dft = params;
         params_dft.devices = draft_params.devices;
+        // The draft model follows the main one: off Vulkan if it failed, never on an Adreno through Vulkan.
+        if (!gpu_fallback_reason.empty()) {
+            drop_vulkan_devices(params_dft, false);
+        } else if (load_uses_vulkan(params_dft, true)) {
+            drop_vulkan_devices(params_dft, true);
+        }
         params_dft.model = draft_params.mparams;
         params_dft.n_gpu_layers = draft_params.n_gpu_layers;
         params_dft.cache_type_k = draft_params.cache_type_k;
@@ -1061,6 +1221,7 @@ std::vector<common_adapter_lora_info> llama_rn_context::getLoadedLoraAdapters() 
 
 bool llama_rn_context::initMultimodal(const std::string &mmproj_path, bool use_gpu, int image_min_tokens, int image_max_tokens) {
     try {
+        use_gpu = side_model_gpu_ok(use_gpu, "The picture model");
         mtmd_wrapper = new llama_rn_context_mtmd(mmproj_path, use_gpu, model, ctx, params, has_multimodal, params, image_min_tokens, image_max_tokens);
         return true;
     } catch (const std::exception& e) {
@@ -1114,6 +1275,7 @@ bool llama_rn_context::initVocoder(const std::string &vocoder_model_path, int ba
     try {
         // One vocoder per context: releaseVocoder() before loading another.
         if (tts_wrapper != nullptr) throw std::runtime_error("a vocoder is already loaded; call releaseVocoder() first");
+        use_gpu = side_model_gpu_ok(use_gpu, "The voice model");
         std::unique_ptr<llama_rn_context_tts> next(new llama_rn_context_tts(
             vocoder_model_path, params.model.path, use_gpu, kv_overrides, params.cpuparams.n_threads));
         const std::string why = next->checkBackbone(this);

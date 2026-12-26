@@ -749,7 +749,10 @@ namespace rnllama_jsi {
 #if defined(__APPLE__)
                          const std::string platformReason = appleGpuReason;
 #endif
-                         if (!gpuEnabled) {
+                         if (!gpuEnabled && !ctx->gpu_fallback_reason.empty()) {
+                             // A GPU was asked for and failed at load: the model runs on the CPU, and the app is told why.
+                             reasonNoGPU = ctx->gpu_fallback_reason;
+                         } else if (!gpuEnabled) {
 #if defined(__APPLE__)
                              if (!platformReason.empty()) {
                                  reasonNoGPU = platformReason;
