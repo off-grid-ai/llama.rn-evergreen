@@ -775,8 +775,8 @@ static void warm_up_vulkan(llama_context * lctx) {
 }
 
 // A side model (picture projector, vocoder) that asks for the GPU picks its own backend, Vulkan on Mali phones:
-// after a Vulkan failure in this run, or on a GPU Vulkan is not used on, it stays on the CPU.
-static bool side_model_gpu_ok(bool use_gpu, const char * what) {
+// it uses Vulkan only when the main model does, and never after a Vulkan failure in this run or on a refused GPU.
+static bool side_model_gpu_ok(bool use_gpu, const char * what, bool main_on_vulkan) {
     if (!use_gpu) return false;
     std::string earlier;
     {
@@ -788,6 +788,11 @@ static bool side_model_gpu_ok(bool use_gpu, const char * what) {
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
         vulkan = vulkan || is_vulkan_device(dev);
         refused = refused || is_refused_vulkan_device(dev);
+    }
+    if (vulkan && !main_on_vulkan && earlier.empty() && !refused) {
+        // Vulkan is opt-in (it can be slower than the CPU): a side model follows the main model's choice.
+        LOG_INFO("%s runs on the CPU: the main model does not use the Vulkan GPU", what);
+        return false;
     }
     if (vulkan && (!earlier.empty() || refused)) {
         LOG_WARNING("%s runs on the CPU: %s", what, refused ? "Vulkan is used only on Mali and Xclipse GPUs" : ("the Vulkan GPU failed earlier in this run (" + earlier + ")").c_str());
@@ -1237,7 +1242,7 @@ std::vector<common_adapter_lora_info> llama_rn_context::getLoadedLoraAdapters() 
 
 bool llama_rn_context::initMultimodal(const std::string &mmproj_path, bool use_gpu, int image_min_tokens, int image_max_tokens) {
     try {
-        use_gpu = side_model_gpu_ok(use_gpu, "The picture model");
+        use_gpu = side_model_gpu_ok(use_gpu, "The picture model", load_uses_vulkan(params));
         mtmd_wrapper = new llama_rn_context_mtmd(mmproj_path, use_gpu, model, ctx, params, has_multimodal, params, image_min_tokens, image_max_tokens);
         return true;
     } catch (const std::exception& e) {
@@ -1291,7 +1296,7 @@ bool llama_rn_context::initVocoder(const std::string &vocoder_model_path, int ba
     try {
         // One vocoder per context: releaseVocoder() before loading another.
         if (tts_wrapper != nullptr) throw std::runtime_error("a vocoder is already loaded; call releaseVocoder() first");
-        use_gpu = side_model_gpu_ok(use_gpu, "The voice model");
+        use_gpu = side_model_gpu_ok(use_gpu, "The voice model", load_uses_vulkan(params));
         std::unique_ptr<llama_rn_context_tts> next(new llama_rn_context_tts(
             vocoder_model_path, params.model.path, use_gpu, kv_overrides, params.cpuparams.n_threads));
         const std::string why = next->checkBackbone(this);

@@ -88,10 +88,17 @@ static std::vector<ggml_backend_dev_t> getFilteredDefaultDevices() {
     std::vector<ggml_backend_dev_t> rpc_servers;
     std::vector<ggml_backend_dev_t> gpus;
     std::vector<ggml_backend_dev_t> igpus;
+    bool skipped_vulkan = false;
 
     for (size_t i = 0; i < rnllama::backend_dev_count(); ++i) {
         ggml_backend_dev_t dev = rnllama::backend_dev_get(i);
         if (shouldExcludeHexagonDevice(dev)) {
+            continue;
+        }
+        // Vulkan is opt-in too: on some GPUs it answers right but slower than the CPU (Galaxy A16, Mali-G68:
+        // 3.2 against 15 tok/s), so only a load that names it gets it, once the app has measured it.
+        if (deviceNameStartsWith(dev, "Vulkan")) {
+            skipped_vulkan = true;
             continue;
         }
 
@@ -133,7 +140,8 @@ static std::vector<ggml_backend_dev_t> getFilteredDefaultDevices() {
     devices.insert(devices.end(), rpc_servers.begin(), rpc_servers.end());
     devices.insert(devices.end(), local_gpus.begin(), local_gpus.end());
 
-    if (!devices.empty()) {
+    // An empty list would let llama.cpp pick every GPU itself, Vulkan included: name the CPU alone instead.
+    if (!devices.empty() || skipped_vulkan) {
         devices.push_back(nullptr);
     }
 

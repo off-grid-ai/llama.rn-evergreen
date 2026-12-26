@@ -957,6 +957,8 @@ export type NativeBackendDeviceInfo = {
   backend: string
   type: string
   deviceName: string
+  /** The GPU's own name ("Mali-G715", "Samsung Xclipse 940"); deviceName is the backend's ("Vulkan0"). */
+  description?: string
   maxMemorySize: number
   /**
    * Heavy steps (matrix products, attention, convolutions, recurrent state) this device has run since

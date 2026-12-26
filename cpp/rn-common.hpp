@@ -86,6 +86,8 @@ inline static json backend_devices_info() {
 
         // Device name and description
         device_info["deviceName"] = props.name ? props.name : "Unknown Device";
+        // The GPU's own name ("Mali-G715", "Samsung Xclipse 940"); deviceName is the backend's ("Vulkan0").
+        device_info["description"] = props.description ? props.description : "";
         const auto ran_here = ran.is_object() && props.name ? ran.find(props.name) : ran.end();
         device_info["ops"] = ran_here != ran.end() ? ran_here->value("ops", (uint64_t) 0) : (uint64_t) 0;
 
