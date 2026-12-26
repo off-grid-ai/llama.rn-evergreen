@@ -58,16 +58,30 @@ static void log(LogLevel level, const char* format, ...) {
 static std::once_flag backend_init_once;
 
 #if defined(__ANDROID__)
+// Hexagon (HTP) is opt-in, so a load that names no device never gets it. This only
+// compares a name: it must not sit under GGML_USE_HEXAGON, which this bridge is built
+// without when the Hexagon SDK is missing, while the engine library still has HTP.
 static bool shouldExcludeHexagonDevice(ggml_backend_dev_t dev) {
-#if defined(GGML_USE_HEXAGON)
     const char *dev_name = rnllama::backend_dev_name(dev);
-    if (dev_name != nullptr && strncmp(dev_name, "HTP", 3) == 0) {
-        return true;
+    return dev_name != nullptr && strncmp(dev_name, "HTP", 3) == 0;
+}
+
+static bool deviceNameStartsWith(ggml_backend_dev_t dev, const char *prefix) {
+    const char *dev_name = rnllama::backend_dev_name(dev);
+    return dev_name != nullptr && strncmp(dev_name, prefix, strlen(prefix)) == 0;
+}
+
+// OpenCL and Vulkan can both show the same phone GPU. The default list keeps one of
+// them, OpenCL, so the model is not split across two backends on one chip.
+static void dropVulkanIfOpenCL(std::vector<ggml_backend_dev_t> &devs) {
+    const bool has_opencl = std::any_of(devs.begin(), devs.end(), [](ggml_backend_dev_t d) {
+        return deviceNameStartsWith(d, "GPUOpenCL");
+    });
+    if (has_opencl) {
+        devs.erase(std::remove_if(devs.begin(), devs.end(), [](ggml_backend_dev_t d) {
+            return deviceNameStartsWith(d, "Vulkan");
+        }), devs.end());
     }
-#else
-    (void) dev;
-#endif
-    return false;
 }
 
 static std::vector<ggml_backend_dev_t> getFilteredDefaultDevices() {
@@ -108,13 +122,16 @@ static std::vector<ggml_backend_dev_t> getFilteredDefaultDevices() {
         }
     }
 
+    std::vector<ggml_backend_dev_t> local_gpus;
+    local_gpus.insert(local_gpus.end(), gpus.begin(), gpus.end());
+    if (rpc_servers.empty() && local_gpus.empty()) {
+        local_gpus.insert(local_gpus.end(), igpus.begin(), igpus.end());
+    }
+    dropVulkanIfOpenCL(local_gpus);
+
     std::vector<ggml_backend_dev_t> devices;
     devices.insert(devices.end(), rpc_servers.begin(), rpc_servers.end());
-    devices.insert(devices.end(), gpus.begin(), gpus.end());
-
-    if (devices.empty()) {
-        devices.insert(devices.end(), igpus.begin(), igpus.end());
-    }
+    devices.insert(devices.end(), local_gpus.begin(), local_gpus.end());
 
     if (!devices.empty()) {
         devices.push_back(nullptr);
