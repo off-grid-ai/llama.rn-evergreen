@@ -668,7 +668,7 @@ llama_rn_context::~llama_rn_context() {
     releaseVocoder();
 }
 
-// ---- Vulkan safety (Mali, PowerVR, Xclipse phones) ---------------------------------------------
+// ---- Vulkan safety (Xclipse phones; Mali and PowerVR refused) ---------------------------------------------
 // A Vulkan driver can refuse one of ggml's shaders the first time a model runs (seen on Adreno: "compute
 // pipeline creation failed ... vk::UnknownError"). ggml-vulkan builds its pipelines when a graph first needs
 // them, so the refusal is an exception during the load's warm-up runs. loadModel then loads the model again
@@ -684,14 +684,14 @@ static bool is_vulkan_device(ggml_backend_dev_t dev) {
     return name != nullptr && strcmp(name, "Vulkan") == 0;
 }
 
-// Vulkan runs only on Arm Mali and Samsung Xclipse GPUs (an S24's Xclipse 940 matched the CPU word for word, Test
-// Lab 26 Dec 2026). Others are refused: Adreno (its driver fails ggml's shaders; on a Nord 5 it was slower than the
+// Vulkan runs only on Samsung Xclipse GPUs (an S24's Xclipse 940 matched the CPU word for word and read prompts 3.5x
+// faster, Test Lab 26 Dec 2026). Others are refused: Mali (G68, G78, G715 slower than their CPU; G610 crashed), Adreno (its driver fails ggml's shaders; on a Nord 5 it was slower than the
 // CPU and lost the device) and PowerVR (a Pixel 10's DXT-48 answered "8888..." with no error, same Test Lab run).
 static bool is_refused_vulkan_device(ggml_backend_dev_t dev) {
     if (!is_vulkan_device(dev)) return false;
     const char * desc = ggml_backend_dev_description(dev);
     if (desc == nullptr) return true;
-    return strstr(desc, "Mali") == nullptr && strstr(desc, "Xclipse") == nullptr;
+    return strstr(desc, "Xclipse") == nullptr;
 }
 
 static std::string refused_vulkan_reason(const common_params & p);
@@ -736,7 +736,7 @@ static std::string refused_vulkan_reason(const common_params & p) {
     for (auto dev : load_gpus(p)) {
         if (is_refused_vulkan_device(dev)) {
             const char * desc = ggml_backend_dev_description(dev);
-            return std::string("Vulkan is used only on Mali and Xclipse GPUs, not on ") + (desc ? desc : "this GPU");
+            return std::string("Vulkan is used only on Samsung Xclipse GPUs, not on ") + (desc ? desc : "this GPU");
         }
     }
     return "";
@@ -774,7 +774,7 @@ static void warm_up_vulkan(llama_context * lctx) {
     llama_perf_context_reset(lctx);
 }
 
-// A side model (picture projector, vocoder) that asks for the GPU picks its own backend, Vulkan on Mali phones:
+// A side model (picture projector, vocoder) that asks for the GPU picks its own backend, Vulkan on Xclipse phones:
 // it uses Vulkan only when the main model does, and never after a Vulkan failure in this run or on a refused GPU.
 static bool side_model_gpu_ok(bool use_gpu, const char * what, bool main_on_vulkan) {
     if (!use_gpu) return false;
@@ -795,7 +795,7 @@ static bool side_model_gpu_ok(bool use_gpu, const char * what, bool main_on_vulk
         return false;
     }
     if (vulkan && (!earlier.empty() || refused)) {
-        LOG_WARNING("%s runs on the CPU: %s", what, refused ? "Vulkan is used only on Mali and Xclipse GPUs" : ("the Vulkan GPU failed earlier in this run (" + earlier + ")").c_str());
+        LOG_WARNING("%s runs on the CPU: %s", what, refused ? "Vulkan is used only on Samsung Xclipse GPUs" : ("the Vulkan GPU failed earlier in this run (" + earlier + ")").c_str());
         return false;
     }
     return true;
@@ -835,7 +835,7 @@ bool llama_rn_context::loadModel(common_params &params_)
             gpu_fallback_reason = "Ran on the CPU: the Vulkan GPU failed earlier in this run (" + earlier + ")";
             LOG_WARNING("%s", gpu_fallback_reason.c_str());
         } else if (load_uses_vulkan(params, true)) {
-            // Only Mali and Xclipse (see is_refused_vulkan_device). The GPU was asked for and is not used: say why.
+            // Only Xclipse (see is_refused_vulkan_device). The GPU was asked for and is not used: say why.
             gpu_fallback_reason = "Ran on the CPU: " + refused_vulkan_reason(params);
             drop_vulkan_devices(params, true);
             LOG_WARNING("%s", gpu_fallback_reason.c_str());

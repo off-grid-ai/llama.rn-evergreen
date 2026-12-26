@@ -286,7 +286,7 @@ public class RNLlama {
         }
 
         if (!jniLoaded && hasDotProd && !hasAdreno && hasVulkanAllowedGpu() && hasVulkan12(context)) {
-          // Mali and Xclipse GPUs run through Vulkan. Adreno and PowerVR stay off it (see hasVulkanAllowedGpu).
+          // Only Samsung Xclipse GPUs run through Vulkan. Mali, Adreno and PowerVR stay off it (see hasVulkanAllowedGpu).
           // A Vulkan failure at load runs the model on the CPU and says so.
           // Literal names: scripts/build-android.sh checks every one it finds here was built.
           if (hasI8mm && tryLoadLibrary("rnllama_jni_v8_2_dotprod_i8mm_vulkan")) {
@@ -461,13 +461,14 @@ public class RNLlama {
     return QUALCOMM_HINT_PATTERN.matcher(hints.toString()).find();
   }
 
-  /** Mali (Tensor G1-G4, Dimensity, most Exynos) or Samsung Xclipse (Exynos 2200 on; an S24's Xclipse 940 matched
-   *  the CPU word for word): the GPUs ggml-vulkan is kept on. Adreno's driver fails its shaders, and a Pixel 10's
-   *  PowerVR answered "8888..." with no error. The engine refuses other Vulkan GPUs too; this keeps their phones from
-   *  loading the Vulkan library at all. */
+  /** Samsung Xclipse (Exynos 2200 on; ro.hardware.vulkan is "samsung"), the one GPU ggml-vulkan is kept on: an S24's
+   *  Xclipse 940 matched the CPU word for word and read prompts 3.5x faster (Test Lab, 26 Dec 2026). Mali stays off:
+   *  G68, G78 and G715 answered right but slower than their CPU (prompts 5-10x slower), and a Dimensity 7030's
+   *  G610 crashed even CPU-only completions once the Vulkan library was loaded. Adreno's driver fails ggml's shaders,
+   *  and a Pixel 10's PowerVR answered "8888..." with no error. The engine refuses non-Xclipse Vulkan GPUs too; this
+   *  keeps their phones from loading the Vulkan library at all. */
   private static boolean hasVulkanAllowedGpu() {
-    String gpu = (systemProperty("ro.hardware.vulkan") + " " + systemProperty("ro.hardware.egl")).toLowerCase();
-    return gpu.contains("mali") || gpu.contains("samsung");
+    return "samsung".equalsIgnoreCase(systemProperty("ro.hardware.vulkan").trim());
   }
 
   private static String systemProperty(String key) {
