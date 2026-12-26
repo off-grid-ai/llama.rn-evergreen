@@ -1547,6 +1547,7 @@ std::vector<float> llama_rn_context_completion::embedding(common_params &embd_pa
 
     rewind();
     embd.clear();
+    parent_ctx->params.n_predict = 0; // read only: this context has no logits to sample a next word from
     llama_perf_context_reset(parent_ctx->ctx);
     if (!initSampling()) {
         throw std::runtime_error("Failed to initialize sampling");
@@ -1593,6 +1594,8 @@ std::vector<float> llama_rn_context_completion::rerank(const std::string &query,
     if (!parent_ctx->params.embedding) {
         throw std::runtime_error("embedding disabled but required for reranking");
     }
+
+    parent_ctx->params.n_predict = 0; // read only: this context has no logits to sample a next word from
 
     const llama_vocab * vocab = llama_model_get_vocab(parent_ctx->model);
     std::vector<llama_token> query_tokens = common_tokenize(vocab, query, false, true);

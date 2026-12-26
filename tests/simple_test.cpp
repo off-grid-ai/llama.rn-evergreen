@@ -583,6 +583,47 @@ bool test_devices_report_the_work_they_ran() {
     return after > before;
 }
 
+// Scoring documents only reads them. With the default n_predict (-1) it went on to sample a next word,
+// which a scoring context has no logits for, and the engine closed the app.
+// The small model proves it does not; LLAMA_RN_RERANK_MODEL adds a real reranker, which must rank right.
+bool test_rerank_only_scores() {
+    std::vector<std::string> models = { "../tiny-random-llama.gguf" };
+    const char * reranker = std::getenv("LLAMA_RN_RERANK_MODEL");
+    if (reranker != nullptr) models.push_back(reranker);
+    const std::vector<std::string> documents = {
+        "Bananas are rich in potassium.",
+        "Paris is the capital and largest city of France.",
+        "The stock market fell on Monday.",
+    };
+    try {
+        for (const auto & model : models) {
+            llama_rn_context ctx;
+            common_params params;
+            params.model.path = model;
+            params.n_ctx = 512;
+            params.n_batch = 512;
+            params.n_ubatch = 512;
+            params.n_gpu_layers = 0;
+            params.cpuparams.n_threads = 2;
+            params.embedding = true;
+            params.pooling_type = LLAMA_POOLING_TYPE_RANK;
+            if (!ctx.loadModel(params)) return false;
+            if (ctx.completion == nullptr) ctx.completion = new llama_rn_context_completion(&ctx);
+            // Twice: the second call must score the same, nothing left over from the first.
+            const auto first = ctx.completion->rerank("What is the capital of France?", documents);
+            const auto again = ctx.completion->rerank("What is the capital of France?", documents);
+            std::cout << model << ": " << json(first).dump() << std::endl;
+            if (first.size() != documents.size() || first != again) return false;
+            for (const float score : first) if (score <= -1e6f) return false; // the "could not score" value
+            if (model != models.front() && !(first[1] > first[0] && first[1] > first[2])) return false;
+        }
+        return true;
+    } catch (const std::exception& e) {
+        std::cout << "Exception: " << e.what() << std::endl;
+        return false;
+    }
+}
+
 // n_min_predict holds the end of generation back for its first n tokens.
 bool test_n_min_predict_holds_back_eos() {
     try {
@@ -1145,6 +1186,7 @@ int main() {
     results.run_test("Logit Bias Forces Token", test_logit_bias_forces_token());
     results.run_test("n_min_predict Holds Back EOS", test_n_min_predict_holds_back_eos());
     results.run_test("Devices Report The Work They Ran", test_devices_report_the_work_they_ran());
+    results.run_test("Rerank Only Scores", test_rerank_only_scores());
     results.run_test("n_probs Post-Sampling vs Raw", test_n_probs_post_sampling_vs_raw());
     results.run_test("Graceful Context Init Failure", test_context_init_failure_is_graceful());
     results.run_test("Utility Functions", test_utilities());
