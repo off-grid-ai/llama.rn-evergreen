@@ -20,6 +20,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cmath>
+#include <cctype>
+#include <tuple>
+#include <fstream>
+#include <iterator>
 #include <cstdlib>
 #include <string>
 #include <thread>
@@ -43,6 +48,7 @@ struct Run {
     double prompt_ms = 0;     // start -> first token
     size_t prompt_tokens = 0;
     size_t reused = 0;        // n_past after loadPrompt
+    std::vector<float> first_logits;  // logits that chose the first new token
 };
 
 static std::string render(llama_rn_context &ctx, const json &msgs) {
@@ -52,9 +58,67 @@ static std::string render(llama_rn_context &ctx, const json &msgs) {
     return cp.prompt.str();
 }
 
+static std::string render_thinking(llama_rn_context &ctx, const json &msgs) {
+    common_chat_params cp = ctx.getFormattedChatWithJinja(
+        msgs.dump(), "", "", "", false, "", /*enable_thinking*/ true, "none",
+        /*add_generation_prompt*/ true, "", {}, false);
+    return cp.prompt.str();
+}
+
+// What the app sends back for an old reply (llmMessages.ts buildOAIMessages):
+// the content only, the reasoning cut.
+static std::string content_only(const std::string &raw) {
+    const size_t end = raw.find("</think>");
+    std::string s = end == std::string::npos ? raw : raw.substr(end + 8);
+    const size_t a = s.find_first_not_of(" \n\r\t");
+    const size_t b = s.find_last_not_of(" \n\r\t");
+    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+}
+
 static size_t prompt_c_tokens_hint(llama_rn_context &ctx, const std::string &prompt) {
     const bool add_bos = llama_vocab_get_add_bos(llama_model_get_vocab(ctx.model));
     return ::common_tokenize(ctx.ctx, prompt, add_bos, true).size();
+}
+
+static void print_split(llama_rn_context &ctx, const char *label, const std::string &earlier, const std::string &later) {
+    const bool add_bos = llama_vocab_get_add_bos(llama_model_get_vocab(ctx.model));
+    const auto a = ::common_tokenize(ctx.ctx, earlier, add_bos, true);
+    const auto b = ::common_tokenize(ctx.ctx, later, add_bos, true);
+    size_t k = 0;
+    while (k < a.size() && k < b.size() && a[k] == b[k]) k++;
+    auto pieces = [&](const std::vector<llama_token> &t, size_t from, size_t to) {
+        std::string out;
+        for (size_t i = from; i < std::min(to, t.size()); i++) {
+            std::string p = common_token_to_piece(ctx.ctx, t[i]);
+            for (auto &ch : p) if (ch == '\n') ch = '|';
+            out += "[" + p + "]";
+        }
+        return out;
+    };
+    const size_t from = k >= 6 ? k - 6 : 0;
+    std::printf("STOPTEST split (%s): earlier prompt %zu tokens, later shares %zu (split %zd before the earlier prompt's end). shared tail %s | earlier goes on %s | later goes on %s\n",
+                label, a.size(), k, (ssize_t) a.size() - (ssize_t) k, pieces(a, from, k).c_str(),
+                pieces(a, k, k + 6).c_str(), pieces(b, k, k + 6).c_str());
+}
+
+static Run answer(llama_rn_context &ctx, const std::string &prompt, int max_new);
+
+// Noise floor: read the prompt cold (no snapshot, no restore) in batches of
+// `chunk` tokens, all but the last token, then let answer() take the last token
+// and generate. Two chunk sizes give two equally valid one-pass reads.
+static Run cold_read(llama_rn_context &ctx, const std::string &prompt, int chunk, int max_new) {
+    auto *c = ctx.completion;
+    ctx.clearCache(false); c->clearStateCheckpoints();
+    const bool add_bos = llama_vocab_get_add_bos(llama_model_get_vocab(ctx.model));
+    const auto toks = ::common_tokenize(ctx.ctx, prompt, add_bos, true);
+    const size_t upto = toks.size() - 1;
+    for (size_t at = 0; at < upto; at += chunk) {
+        const int n = (int) std::min<size_t>(chunk, upto - at);
+        llama_decode(ctx.ctx, llama_batch_get_one(const_cast<llama_token *>(&toks[at]), n));
+    }
+    c->embd.assign(toks.begin(), toks.begin() + upto);
+    c->n_past = (llama_pos) upto;
+    return answer(ctx, prompt, max_new);
 }
 
 static Run answer(llama_rn_context &ctx, const std::string &prompt, int max_new) {
@@ -72,7 +136,12 @@ static Run answer(llama_rn_context &ctx, const std::string &prompt, int max_new)
     int n = 0;
     while (c->has_next_token && n < max_new) {
         completion_token_output out = c->nextToken();
-        if (n == 0) r.prompt_ms = ms_since(t0);
+        if (n == 0) {
+            r.prompt_ms = ms_since(t0);
+            const float *lg = llama_get_logits_ith(ctx.ctx, -1);
+            const int nv = llama_vocab_n_tokens(llama_model_get_vocab(ctx.model));
+            if (lg != nullptr) r.first_logits.assign(lg, lg + nv);
+        }
         if (out.tok == -1 || c->stopped_eos) break;
         r.reply += out.text;
         n++;
@@ -284,7 +353,7 @@ int main(int argc, char **argv) {
     //    keepingChatState): hold the chat's sequence before the side prompt and
     //    put it back after, with and without Stop part-way through the side
     //    prompt. The next chat message must read only its own new tokens.
-    struct Held { size_t reused, prompt; double first_word_ms; std::string reply; bool held, restored; };
+    struct Held { size_t reused, prompt; double first_word_ms; std::string reply; bool held, restored; size_t ckpts; };
     auto side_then_next = [&](bool stop_side) {
         Held h{};
         ctx.clearCache(false); c->clearStateCheckpoints();
@@ -326,34 +395,238 @@ int main(int argc, char **argv) {
     //    (JSISession.h): save the chat to a file, use the engine for another
     //    chat, load the file back, send the chat's next message.
     Held sess{};
+    size_t sess_ckpt_bytes = 0;
     {
         ctx.clearCache(false); c->clearStateCheckpoints();
         answer(ctx, prompt_c, 12);
         const std::string path = "stop_latency_session.bin";
-        std::vector<llama_token> tokens = c->embd;
-        sess.held = llama_state_save_file(ctx.ctx, path.c_str(), tokens.data(), tokens.size());
+        // The engine's own session save/load, as the app's saveSession/loadSession call them.
+        try { sess.held = ctx.saveSessionFile(path, -1) > 0; } catch (const std::exception &) { sess.held = false; }
         answer(ctx, prompt_side, 12);                  // another chat runs meanwhile
-        auto &embd = c->embd;
-        size_t n_loaded = 0;
-        embd.resize(llama_n_ctx(ctx.ctx));
-        sess.restored = llama_state_load_file(ctx.ctx, path.c_str(), embd.data(), embd.size(), &n_loaded);
-        embd.resize(sess.restored ? n_loaded : 0);
-        auto *kv = llama_get_memory(ctx.ctx);
-        if (!sess.restored || llama_memory_seq_pos_max(kv, 0) + 1 != (llama_pos) embd.size()) {
-            llama_memory_seq_rm(kv, 0, 0, -1);
-            embd.clear();
+        try { ctx.loadSessionFile(path); sess.restored = true; } catch (const std::exception &) { sess.restored = false; }
+        sess.ckpts = c->state_checkpoints.size();
+        {
+            std::ifstream ck(path + ".ckpt", std::ios::binary | std::ios::ate);
+            sess_ckpt_bytes = ck.is_open() ? (size_t) ck.tellg() : 0;
         }
-        c->n_past = (llama_pos) embd.size();
-        std::remove(path.c_str());
+        std::remove(path.c_str()); std::remove((path + ".ckpt").c_str());
         const Run r = answer(ctx, prompt_next, 12);
         sess.reused = r.reused; sess.prompt = r.prompt_tokens; sess.first_word_ms = r.prompt_ms; sess.reply = r.reply;
     }
-    std::printf("STOPTEST session save/load: saved %d loaded %d; next chat message reused %zu/%zu, RE-READ %zu tokens (new ~%zu), first word %.0f ms, \"%s\" vs clear-cache \"%s\": %s\n",
-                sess.held, sess.restored, sess.reused, sess.prompt, sess.prompt - sess.reused, new_tokens_next,
+    std::printf("STOPTEST session save/load: saved %d loaded %d snapshots %zu; next chat message reused %zu/%zu, RE-READ %zu tokens (new ~%zu), first word %.0f ms, \"%s\" vs clear-cache \"%s\": %s\n",
+                sess.held, sess.restored, sess.ckpts, sess.reused, sess.prompt, sess.prompt - sess.reused, new_tokens_next,
                 sess.first_word_ms, sess.reply.c_str(), ref_next.reply.c_str(), sess.reply == ref_next.reply ? "SAME" : "DIFFERENT");
     const bool ok_sess = sess.held && sess.restored && sess.reply == ref_next.reply;
+    std::printf("STOPTEST session .ckpt: %.1f MiB for a %zu-token chat\n", sess_ckpt_bytes / (1024.0 * 1024.0), prompt_c_tokens_hint(ctx, prompt_c));
 
-    const bool ok_in_prompt = stopped_in_prompt && ok_e && ok_side && ok_held(held_done) && ok_held(held_stop) && ok_sess;
+    // 10. A stale .ckpt is ignored whole and the answer stays right:
+    //     (a) from an older save of the same chat (the chat went on and was saved again);
+    //     (b) with another model's id in its header.
+    auto read_file = [](const std::string &f) { std::ifstream i(f, std::ios::binary); return std::string((std::istreambuf_iterator<char>(i)), {}); };
+    auto write_file = [](const std::string &f, const std::string &d) { std::ofstream o(f, std::ios::binary | std::ios::trunc); o << d; };
+    struct Stale { size_t ckpts; std::string reply; size_t reread; bool ok; };
+    auto stale_case = [&](bool other_model) {
+        Stale st{};
+        const std::string path = "stop_latency_stale.bin";
+        ctx.clearCache(false); c->clearStateCheckpoints();
+        answer(ctx, prompt_c, 12);
+        ctx.saveSessionFile(path, -1);
+        std::string old_ckpt = read_file(path + ".ckpt");
+        if (other_model) {
+            if (old_ckpt.size() > 16) old_ckpt[8] ^= 0x5a;     // flip a byte of the model id
+        } else {
+            answer(ctx, prompt_next, 12);                    // the chat goes on ...
+            ctx.saveSessionFile(path, -1);                   // ... and is saved again
+        }
+        write_file(path + ".ckpt", old_ckpt);                // the stale sidecar comes back
+        answer(ctx, prompt_side, 12);                        // another chat meanwhile
+        ctx.loadSessionFile(path);
+        st.ckpts = c->state_checkpoints.size();
+        std::remove(path.c_str()); std::remove((path + ".ckpt").c_str());
+        const Run r = answer(ctx, prompt_next, 12);
+        st.reply = r.reply; st.reread = r.prompt_tokens - r.reused;
+        st.ok = st.ckpts == 0 && st.reply == ref_next.reply;
+        return st;
+    };
+    const bool hybrid = llama_model_is_recurrent(ctx.model) || llama_model_is_hybrid(ctx.model);
+    bool ok_stale = true;
+    for (bool other : {false, true}) {
+        const Stale st = stale_case(other);
+        std::printf("STOPTEST stale .ckpt (%s): snapshots taken %zu (want 0), RE-READ %zu, \"%s\" vs clear-cache \"%s\": %s\n",
+                    other ? "another model's id" : "older save of the chat", st.ckpts, st.reread,
+                    st.reply.c_str(), ref_next.reply.c_str(), st.ok ? "IGNORED, SAME" : "FAIL");
+        ok_stale = ok_stale && st.ok;
+    }
+    // A fresh .ckpt must actually be used on a hybrid model (else the sidecar does nothing).
+    const bool ok_ckpt_used = !hybrid || sess.ckpts > 0;
+
+    // 11. How the app really builds a chat (llmMessages.ts buildOAIMessages):
+    //     old replies go back as content only, the reasoning cut; a tool call is
+    //     plain text in the reply and its result a "[Tool Result: ...]" user
+    //     message. Every turn after the first may re-read only the last reply and
+    //     the new message, with the answer of a clear cache; then save -> clear ->
+    //     load -> the next message, the same.
+    struct Turn { std::string user; bool thinking; std::string reply_override; std::string expect; };
+    auto render_as = [&](const json &m, bool thinking) { return thinking ? render_thinking(ctx, m) : render(ctx, m); };
+    auto dist = [](const std::vector<float> &x, const std::vector<float> &y) {
+        float m = 0; size_t ax = 0, ay = 0;
+        for (size_t i = 0; i < std::min(x.size(), y.size()); i++) {
+            m = std::max(m, std::fabs(x[i] - y[i]));
+            if (x[i] > x[ax]) ax = i;
+            if (y[i] > y[ay]) ay = i;
+        }
+        return std::make_pair(m, ax == ay && !x.empty() && !y.empty());
+    };
+    auto diverge = [](const std::string &x, const std::string &y) {
+        size_t d = 0; while (d < x.size() && d < y.size() && x[d] == y[d]) d++;
+        return (x == y) ? std::string("never") : std::to_string(d);
+    };
+    auto answer_of = [](const std::string &raw, bool thinking) {
+        if (thinking && raw.find("</think>") == std::string::npos) return std::string("(thinking not finished)");
+        std::string a = content_only(raw); for (auto &ch : a) if (ch == '\n') ch = '|';
+        return a.substr(0, 60);
+    };
+    auto right = [](const std::string &ans, const std::string &expect) {
+        std::string x = ans, y = expect;
+        for (auto &ch : x) ch = (char) std::tolower((unsigned char) ch);
+        for (auto &ch : y) ch = (char) std::tolower((unsigned char) ch);
+        return x.find(y) != std::string::npos;
+    };
+    auto chat_case = [&](const char *label, const std::vector<Turn> &turns) {
+        const std::string path = "stop_latency_chat.bin";
+        json msgs = json::array({{{"role", "system"}, {"content", sys}}});
+        ctx.clearCache(false); c->clearStateCheckpoints();
+        bool ok = true;
+        size_t n_prev = 0, right_restored = 0, right_onepass = 0, asked = 0;
+        std::string last_prompt;
+        for (size_t t = 0; t < turns.size(); t++) {
+            const bool final_turn = t + 1 == turns.size();
+            const bool think = turns[t].thinking;
+            msgs.push_back({{"role", "user"}, {"content", turns[t].user}});
+            const std::string prompt = render_as(msgs, think);
+            const size_t n_cur = prompt_c_tokens_hint(ctx, prompt);
+            if (t > 0) print_split(ctx, label, last_prompt, prompt);
+            if (final_turn) {                              // the chat is switched away and back first
+                ctx.saveSessionFile(path, -1);
+                std::ifstream ck(path + ".ckpt", std::ios::binary | std::ios::ate);
+                const double mib = ck.is_open() ? ck.tellg() / (1024.0 * 1024.0) : 0;
+                ctx.clearCache(false); c->clearStateCheckpoints();
+                ctx.loadSessionFile(path);
+                std::printf("STOPTEST %s: saved, cleared, loaded: .ckpt %.1f MiB, snapshot at %zu\n", label, mib,
+                            c->state_checkpoints.empty() ? (size_t) 0 : c->state_checkpoints.back().n_tokens());
+                std::remove(path.c_str()); std::remove((path + ".ckpt").c_str());
+            }
+            const int max_new = think ? 2048 : 64;         // every reply finishes
+            const Run r = answer(ctx, prompt, max_new);    // the chat as the app runs it (restored)
+            std::string content = content_only(r.reply);
+            if (think && r.reply.find("</think>") == std::string::npos) content = "I am not sure.";
+            if (content.empty()) content = "I am not sure.";
+            if (t > 0) {
+                const auto held = ctx.holdState();
+                // One pass from a clear cache: the reference. The engine snapshots this
+                // read at the last message boundary P as it goes.
+                ctx.clearCache(false); c->clearStateCheckpoints();
+                const Run ref = answer(ctx, prompt, max_new);
+                // Restore round trip: the same prompt again restores the snapshot at P and
+                // decodes P..end as the reference did: identical batches, so a correct
+                // restore gives a byte-identical reply and identical logits.
+                const Run again = answer(ctx, prompt, max_new);
+                // The same through the file: cold read -> save -> clear -> load -> same prompt.
+                ctx.clearCache(false); c->clearStateCheckpoints();
+                const Run ref2 = answer(ctx, prompt, max_new);
+                ctx.saveSessionFile(path, -1);
+                ctx.clearCache(false); c->clearStateCheckpoints();
+                ctx.loadSessionFile(path);
+                std::remove(path.c_str()); std::remove((path + ".ckpt").c_str());
+                const Run via_file = answer(ctx, prompt, max_new);
+                Run n512, n256;
+                if (think) {                               // noise floor: no restore, 512 vs 256 batches
+                    n512 = cold_read(ctx, prompt, 512, max_new);
+                    n256 = cold_read(ctx, prompt, 256, max_new);
+                }
+                if (held) ctx.restoreHeldState();
+                const size_t reread = r.prompt_tokens - r.reused, allowed = n_cur - n_prev + 16;
+                // EXACT needs a snapshot really restored (0 < position < prompt): a clear and
+                // full re-read could also reproduce the reply.
+                const auto [m_rt, top_rt] = dist(again.first_logits, ref.first_logits);
+                const bool round_trip = again.reply == ref.reply && m_rt == 0.0f &&
+                                        again.reused > 0 && again.reused < again.prompt_tokens;
+                const auto [m_ft, top_ft] = dist(via_file.first_logits, ref2.first_logits);
+                const bool file_trip = via_file.reply == ref2.reply && m_ft == 0.0f &&
+                                       via_file.reused > 0 && via_file.reused < via_file.prompt_tokens;
+                const auto [m_r, top_r] = dist(r.first_logits, ref.first_logits);
+                const std::string a_r = answer_of(r.reply, think), a_ref = answer_of(ref.reply, think);
+                const bool ok_r = right(a_r, turns[t].expect), ok_ref = right(a_ref, turns[t].expect);
+                asked++; right_restored += ok_r; right_onepass += ok_ref;
+                std::printf("STOPTEST   %s turn %zu ROUND TRIP in memory: restored at %zu of %zu (re-read %zu), reply %s, logits max|diff| %.6f: %s | via file: restored at %zu of %zu (re-read %zu), reply %s, logits %.6f: %s\n",
+                            label, t + 1, again.reused, again.prompt_tokens, again.prompt_tokens - again.reused,
+                            again.reply == ref.reply ? "byte-identical" : "DIFFERENT", m_rt, round_trip ? "EXACT" : "NOT EXACT",
+                            via_file.reused, via_file.prompt_tokens, via_file.prompt_tokens - via_file.reused,
+                            via_file.reply == ref2.reply ? "byte-identical" : "DIFFERENT", m_ft, file_trip ? "EXACT" : "NOT EXACT");
+                if (think) {
+                    const auto [m_n, top_n] = dist(n512.first_logits, n256.first_logits);
+                    std::printf("STOPTEST   %s turn %zu NOISE: restored chat vs one-pass: logits %.4f, top token same %d, text diverges at char %s | no-restore 512 vs 256: logits %.4f, top token same %d, text diverges at char %s\n",
+                                label, t + 1, m_r, top_r, diverge(r.reply, ref.reply).c_str(), m_n, top_n, diverge(n512.reply, n256.reply).c_str());
+                    std::printf("STOPTEST   %s turn %zu ANSWERS (want \"%s\"): restored \"%s\"%s | one-pass \"%s\"%s | 512 \"%s\" | 256 \"%s\"\n",
+                                label, t + 1, turns[t].expect.c_str(), a_r.c_str(), ok_r ? "" : " MISS", a_ref.c_str(), ok_ref ? "" : " MISS",
+                                answer_of(n512.reply, true).c_str(), answer_of(n256.reply, true).c_str());
+                }
+                // Thinking off: identical to clear-cache. Thinking on (triage's rule): same top
+                // first token, an exact restore round trip, right at least when one-pass is right.
+                const bool turn_ok = held && reread <= allowed && ((round_trip && file_trip) || !hybrid) &&
+                    (think ? (top_r && (ok_r || !ok_ref) && a_r != "(thinking not finished)") : r.reply == ref.reply);
+                ok = ok && turn_ok;
+                std::printf("STOPTEST %s turn %zu%s (thinking %s): RE-READ %zu of %zu (last reply + new message %zu, allowed %zu), first word %.0f ms vs clear-cache %.0f ms, reply %s clear-cache, answer \"%s\" (%s): %s\n",
+                            label, t + 1, final_turn ? " after save/clear/load" : "", think ? "on" : "off",
+                            reread, r.prompt_tokens, n_cur - n_prev, allowed, r.prompt_ms, ref.prompt_ms,
+                            r.reply == ref.reply ? "SAME as" : "different from", a_r.c_str(), ok_r ? "right" : "MISS",
+                            turn_ok ? "PASS" : "FAIL");
+            }
+            if (!turns[t].reply_override.empty()) content = content + "\n" + turns[t].reply_override;
+            if (!final_turn) msgs.push_back({{"role", "assistant"}, {"content", content}});
+            n_prev = n_cur; last_prompt = prompt;
+        }
+        std::printf("STOPTEST %s SCORE: restored right %zu/%zu, one-pass right %zu/%zu\n", label, right_restored, asked, right_onepass, asked);
+        return ok;
+    };
+    bool ok_think = true;
+    if (hybrid || getenv("RN_CASE11_ALL")) {
+        const std::string first = notes + "\nIgnore the notes above. What is the capital of France? Answer in one word.";
+        for (bool thinking : {true, false}) {
+            ok_think = chat_case(thinking ? "chat, thinking on" : "chat, thinking off", {
+                {first, thinking, "", "Paris"}, {"And the capital of Japan? One word.", thinking, "", "Tokyo"},
+                {"And the capital of Italy? One word.", thinking, "", "Rome"},
+                {"Which country's capital did I ask about first? Answer with the country, one word.", thinking, "", "France"},
+                {"And the capital of Germany? One word.", thinking, "", "Berlin"}}) && ok_think;
+        }
+        ok_think = chat_case("chat, thinking toggled + tool call", {
+            {first, true, "", "Paris"}, {"And the capital of Japan? One word.", false, "", "Tokyo"},
+            {"What is 6 times 7? Use the calculator, then give the number.", true,
+             "<tool_call>{\"name\": \"calculator\", \"arguments\": {\"expression\": \"6*7\"}}</tool_call>", "42"},
+            {"[Tool Result: calculator]\n42\n[End Tool Result]\nWhat is the result? Just the number.", false, "", "42"},
+            {"Which city was the answer to my first question? One word.", true, "", "Paris"}}) && ok_think;
+    }
+    // Cost of the one extra snapshot a prompt: the readback the engine does
+    // (seq 0, partial state) on a ~4k-token chat, timed 5 times; the extra peak
+    // RAM is one buffer of that size (held snapshots stay under the budget).
+    if (hybrid) {
+        ctx.clearCache(false); c->clearStateCheckpoints();
+        answer(ctx, prompt_c, 4);
+        const size_t sz = llama_state_seq_get_size_ext(ctx.ctx, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+        std::vector<uint8_t> buf(sz);
+        double best = 1e9, sum = 0;
+        for (int k = 0; k < 5; k++) {
+            const auto t = clk::now();
+            llama_state_seq_get_data_ext(ctx.ctx, buf.data(), sz, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+            const double ms = ms_since(t);
+            best = std::min(best, ms); sum += ms;
+        }
+        std::printf("STOPTEST snapshot cost: %.1f MiB a snapshot (one a prompt), readback %.1f ms best, %.1f ms mean of 5; budget %.0f MiB, max %zu held\n",
+                    sz / (1024.0 * 1024.0), best, sum / 5, c->state_cache_budget_bytes / (1024.0 * 1024.0),
+                    c->state_cache_max_checkpoints);
+    }
+
+    const bool ok_in_prompt = stopped_in_prompt && ok_e && ok_side && ok_held(held_done) && ok_held(held_stop) && ok_sess && ok_stale && ok_ckpt_used && ok_think;
     const bool ok_a = again_a.reply == ref_a.reply;
     const bool ok_c = after_c.reply == ref_c.reply;
     const bool ok_paris = ref_a.reply.find("Paris") != std::string::npos;

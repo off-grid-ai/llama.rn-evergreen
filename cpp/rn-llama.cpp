@@ -371,6 +371,198 @@ void write_state_meta(const std::string &state_path, const std::vector<std::stri
     }
 }
 
+static std::string state_ckpt_path(const std::string &state_path) {
+    return state_path + ".ckpt";
+}
+
+// Not appended to the session file as upstream's server does (#26004): the
+// whole-context llama_state_load_file the app uses rejects trailing bytes.
+// 8-byte magic, the last two characters the format version.
+static const char RN_CKPT_MAGIC[8] = {'R','N','C','K','P','T','0','3'};
+static const size_t RN_CKPT_MAX = 1;   // the newest (longest) snapshot only (~19 MiB for Qwen3.5 0.8B at 4k tokens)
+
+static uint64_t fnv1a(uint64_t h, const void *data, size_t n) {
+    const auto *p = static_cast<const uint8_t *>(data);
+    for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ull; }
+    return h;
+}
+
+// Model id: its description, parameter count, size and layer/embedding shape.
+static uint64_t ckpt_model_id(const llama_model *model) {
+    uint64_t h = 1469598103934665603ull;
+    if (model == nullptr) return h;
+    char desc[256] = {};
+    llama_model_desc(model, desc, sizeof(desc));
+    const uint64_t shape[4] = { llama_model_n_params(model), llama_model_size(model),
+                                (uint64_t) llama_model_n_layer(model), (uint64_t) llama_model_n_embd(model) };
+    h = fnv1a(h, desc, strlen(desc));
+    return fnv1a(h, shape, sizeof(shape));
+}
+
+static uint64_t ckpt_tokens_hash(const std::vector<llama_token> &tokens) {
+    const uint64_t n = tokens.size();
+    uint64_t h = fnv1a(1469598103934665603ull, &n, sizeof(n));
+    return fnv1a(h, tokens.data(), tokens.size() * sizeof(llama_token));
+}
+
+// The sidecar body is upstream llama.cpp's slot-file checkpoint appendix
+// (server-context.cpp, "server : preserve context checkpoints across slot
+// save/restore", #26004 / 033df86b6), byte for byte: SCKP magic, version 1,
+// count, then per checkpoint n_tokens, pos_min, pos_max and the target, draft
+// and spec blobs (draft and spec empty here). A later move to per-sequence
+// slot files can append this same body after the state. The helpers below are
+// copied verbatim from there (server-internal, not exported).
+static constexpr uint32_t SLOT_CKPT_MAGIC   = 0x504b4353; // "SCKP"
+static constexpr uint32_t SLOT_CKPT_VERSION = 1;
+
+static bool ckpt_read(std::ifstream & ifs, void * dst, size_t size, size_t & n_read) {
+    if (!ifs.read((char *) dst, size)) {
+        return false;
+    }
+    n_read += size;
+    return true;
+}
+
+template <typename Buf>
+static bool ckpt_read_buf(std::ifstream & ifs, Buf & buf, size_t n_avail, size_t & n_read) {
+    uint64_t n = 0;
+    // check the size against the bytes left in the file before allocating, the size field may be corrupted
+    if (!ckpt_read(ifs, &n, sizeof(n), n_read) || n > n_avail - n_read) {
+        return false;
+    }
+    buf.resize(n);
+    return n == 0 || ckpt_read(ifs, buf.data(), n, n_read);
+}
+
+static void ckpt_write(std::ofstream & ofs, const void * src, size_t size, size_t & n_written) {
+    ofs.write((const char *) src, size);
+    n_written += size;
+}
+
+template <typename Buf>
+static void ckpt_write_buf(std::ofstream & ofs, const Buf & buf, size_t & n_written) {
+    const uint64_t n = buf.size();
+    ckpt_write(ofs, &n, sizeof(n), n_written);
+    if (n > 0) {
+        ckpt_write(ofs, buf.data(), n, n_written);
+    }
+}
+
+void write_state_checkpoints(const std::string &state_path, const llama_model *model,
+                             const std::vector<llama_token> &saved, const std::vector<rn_state_checkpoint> &checkpoints) {
+    const std::string path = state_ckpt_path(state_path);
+    std::remove(path.c_str());
+    // The newest snapshots that lie within the saved tokens.
+    std::vector<const rn_state_checkpoint *> keep;
+    for (const auto &ck : checkpoints) {
+        if (ck.n_tokens() > 0 && ck.n_tokens() <= saved.size() && !ck.data.empty() &&
+            std::equal(ck.tokens.begin(), ck.tokens.end(), saved.begin())) {
+            keep.push_back(&ck);
+        }
+    }
+    std::sort(keep.begin(), keep.end(), [](auto *x, auto *y) { return x->n_tokens() > y->n_tokens(); });
+    if (keep.size() > RN_CKPT_MAX) keep.resize(RN_CKPT_MAX);
+    if (keep.empty()) {
+        return;
+    }
+    const std::string tmp_path = path + ".tmp";
+    bool ok;
+    {
+        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+        ok = ofs.is_open();
+        if (ok) {
+            size_t n_written = 0;
+            // Our header: which model, and exactly which saved token list.
+            const uint64_t model_id = ckpt_model_id(model), tokens_hash = ckpt_tokens_hash(saved);
+            ckpt_write(ofs, RN_CKPT_MAGIC, sizeof(RN_CKPT_MAGIC), n_written);
+            ckpt_write(ofs, &model_id, sizeof(model_id), n_written);
+            ckpt_write(ofs, &tokens_hash, sizeof(tokens_hash), n_written);
+            // Upstream's appendix body.
+            const uint32_t magic   = SLOT_CKPT_MAGIC;
+            const uint32_t version = SLOT_CKPT_VERSION;
+            const uint32_t count   = (uint32_t) keep.size();
+            ckpt_write(ofs, &magic,   sizeof(magic),   n_written);
+            ckpt_write(ofs, &version, sizeof(version), n_written);
+            ckpt_write(ofs, &count,   sizeof(count),   n_written);
+            const std::vector<uint8_t> none;
+            for (const auto *ck : keep) {
+                const int64_t   n_tokens = (int64_t) ck->n_tokens();
+                const llama_pos pos_min  = 0;                              // memory holds [0, n_tokens)
+                const llama_pos pos_max  = (llama_pos) ck->n_tokens() - 1;
+                ckpt_write(ofs, &n_tokens, sizeof(n_tokens), n_written);
+                ckpt_write(ofs, &pos_min,  sizeof(pos_min),  n_written);
+                ckpt_write(ofs, &pos_max,  sizeof(pos_max),  n_written);
+                ckpt_write_buf(ofs, ck->data, n_written);                  // data_tgt
+                ckpt_write_buf(ofs, none, n_written);                      // data_dft
+                ckpt_write_buf(ofs, none, n_written);                      // data_spec
+            }
+            ofs.flush();
+            ok = ofs.good();
+        }
+    }
+    // Fail closed: no snapshots beats wrong snapshots (the chat then reads again).
+    if (!ok || std::rename(tmp_path.c_str(), path.c_str()) != 0) {
+        LOG_WARNING("Failed to write state checkpoints: %s", path.c_str());
+        std::remove(tmp_path.c_str());
+        std::remove(path.c_str());
+    }
+}
+
+std::vector<rn_state_checkpoint> read_state_checkpoints(const std::string &state_path, const llama_model *model,
+                                                        const std::vector<llama_token> &loaded) {
+    std::vector<rn_state_checkpoint> kept;
+    std::ifstream ifs(state_ckpt_path(state_path), std::ios::binary | std::ios::ate);
+    if (!ifs.is_open() || loaded.empty()) {
+        return kept;
+    }
+    const size_t n_avail = (size_t) ifs.tellg();
+    ifs.seekg(0);
+    size_t n_read = 0;
+    char hdr_magic[sizeof(RN_CKPT_MAGIC)] = {};
+    uint64_t model_id = 0, tokens_hash = 0;
+    uint32_t magic = 0, version = 0, count = 0;
+    if (!ckpt_read(ifs, hdr_magic, sizeof(hdr_magic), n_read) || std::memcmp(hdr_magic, RN_CKPT_MAGIC, sizeof(hdr_magic)) != 0 ||
+        !ckpt_read(ifs, &model_id, sizeof(model_id), n_read) || !ckpt_read(ifs, &tokens_hash, sizeof(tokens_hash), n_read) ||
+        !ckpt_read(ifs, &magic, sizeof(magic), n_read) || magic != SLOT_CKPT_MAGIC ||
+        !ckpt_read(ifs, &version, sizeof(version), n_read) || version != SLOT_CKPT_VERSION ||
+        !ckpt_read(ifs, &count, sizeof(count), n_read) || count > RN_CKPT_MAX) {
+        LOG_WARNING("state checkpoints for %s: unreadable or another format, ignored", state_path.c_str());
+        return kept;
+    }
+    if (model_id != ckpt_model_id(model)) {
+        LOG_WARNING("state checkpoints for %s: saved with another model, ignored", state_path.c_str());
+        return kept;
+    }
+    if (tokens_hash != ckpt_tokens_hash(loaded)) {
+        LOG_WARNING("state checkpoints for %s: from another save of the chat, ignored", state_path.c_str());
+        return kept;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        int64_t n_tokens = 0;
+        llama_pos pos_min = 0, pos_max = 0;
+        std::vector<uint8_t> data_tgt, data_dft, data_spec;
+        if (!ckpt_read(ifs, &n_tokens, sizeof(n_tokens), n_read) ||
+            !ckpt_read(ifs, &pos_min,  sizeof(pos_min),  n_read) ||
+            !ckpt_read(ifs, &pos_max,  sizeof(pos_max),  n_read) ||
+            !ckpt_read_buf(ifs, data_tgt,  n_avail, n_read) ||
+            !ckpt_read_buf(ifs, data_dft,  n_avail, n_read) ||
+            !ckpt_read_buf(ifs, data_spec, n_avail, n_read)) {
+            LOG_WARNING("state checkpoints for %s: truncated, ignored", state_path.c_str());
+            return {};
+        }
+        // a saved checkpoint always holds a target state (as upstream)
+        if (data_tgt.empty() || n_tokens <= 0 || (size_t) n_tokens > loaded.size()) {
+            LOG_WARNING("state checkpoints for %s: invalid, ignored", state_path.c_str());
+            return {};
+        }
+        rn_state_checkpoint ck;
+        ck.tokens.assign(loaded.begin(), loaded.begin() + n_tokens);   // the header hash proves loaded == saved
+        ck.data = std::move(data_tgt);
+        kept.push_back(std::move(ck));
+    }
+    return kept;
+}
+
 std::vector<std::string> read_state_meta(const std::string &state_path) {
     std::vector<std::string> hashes;
     std::ifstream in(state_meta_path(state_path));
@@ -1429,6 +1621,106 @@ struct llama_rn_context::held_state {
     std::vector<std::string> media_hashes;
     llama_pos n_past = 0;
 };
+
+void llama_rn_context::loadSessionFile(const std::string &path) {
+        auto& embd = completion->embd;
+
+        size_t n_token_count_out = 0;
+        embd.resize(llama_n_ctx(ctx));
+        if (!llama_state_load_file(ctx, path.c_str(), embd.data(), embd.size(), &n_token_count_out)) {
+             throw std::runtime_error("Failed to load session");
+        }
+        // Keep LLAMA_TOKEN_NULL media placeholders: they hold the positions of
+        // media evaluated into the restored memory
+        embd.resize(n_token_count_out);
+
+        // The restored memory may hold more positions than the token list
+        // (legacy files saved from multimodal sequences or trimmed saves).
+        // Reconcile so the next completion can resume; degrade to an empty
+        // cache when the memory cannot be rolled back. M-RoPE media histories
+        // legitimately hold fewer time positions than placeholder tokens -
+        // but only when placeholders are actually present; for a text-only
+        // token list a lagging frontier can only mean an inconsistent file.
+        auto * kv = llama_get_memory(ctx);
+        const llama_pos n_tokens = (llama_pos) embd.size();
+        const llama_pos pos_max = llama_memory_seq_pos_max(kv, 0);
+        const bool mrope_media = model_uses_mrope(model) &&
+            std::find(embd.begin(), embd.end(), LLAMA_TOKEN_NULL) != embd.end();
+        bool resumable = pos_max + 1 == n_tokens ||
+                         (mrope_media && pos_max >= 0 && pos_max + 1 < n_tokens);
+        if (!resumable && pos_max + 1 > n_tokens) {
+            resumable = llama_memory_seq_rm(kv, 0, n_tokens, -1) &&
+                        llama_memory_seq_pos_max(kv, 0) + 1 == n_tokens;
+            if (resumable) {
+                // SWA caches prune cells behind the attention window; after
+                // rolling back, the window ending at n_tokens must be intact.
+                // Recurrent/hybrid models are exempt (their pos_min reflects
+                // the recurrent tail; seq_rm itself enforces their safety).
+                const bool is_recurrent_or_hybrid =
+                    llama_model_is_recurrent(model) || llama_model_is_hybrid(model);
+                const int32_t n_swa = params.swa_full ? 0 : llama_model_n_swa(model);
+                if (n_swa > 0 && !is_recurrent_or_hybrid) {
+                    const llama_pos pos_min = llama_memory_seq_pos_min(kv, 0);
+                    resumable = !swa_window_lost(pos_min, n_tokens, n_swa);
+                }
+            }
+        }
+        if (!resumable) {
+            llama_memory_seq_rm(kv, 0, 0, -1);
+            embd.clear();
+        }
+
+        // Media identity for placeholder positions; absent for text-only or
+        // legacy files (media is then conservatively reprocessed)
+        setMediaHashes(embd.empty() ? std::vector<std::string>{}
+                                         : read_state_meta(path));
+
+        // Hybrid/recurrent snapshots saved with the file: without them the next
+        // message, which always differs near the end, reads the whole chat again
+        completion->clearStateCheckpoints();
+        if (!embd.empty() && completion->state_cache_enabled) {
+            completion->state_checkpoints = read_state_checkpoints(path, model, embd);
+            completion->evictStateCheckpoints();
+        }
+
+}
+
+int llama_rn_context::saveSessionFile(const std::string &path, int size) {
+        // Keep LLAMA_TOKEN_NULL media placeholders: llama_state_save_file
+        // serializes the whole memory, so the token list must cover the same
+        // positions or the file cannot be resumed
+        std::vector<llama_token> session_tokens = completion->embd;
+
+        int default_size = session_tokens.size();
+        int save_size = size > 0 && size <= default_size ? size : default_size;
+
+        // Drop any previous sidecar before overwriting the state file so a
+        // failure in between can never pair stale hashes with the new file
+        write_state_meta(path, {});
+        write_state_checkpoints(path, model, {}, {});
+
+        if (!llama_state_save_file(ctx, path.c_str(), session_tokens.data(), save_size)) {
+             throw std::runtime_error("Failed to save session");
+        }
+
+        // Persist media identity only when the saved prefix actually holds
+        // media and no media position was cut off; anything else cannot be
+        // verified on reload
+        const bool media_retained =
+            std::find(session_tokens.begin(), session_tokens.begin() + save_size,
+                      LLAMA_TOKEN_NULL) != session_tokens.begin() + save_size &&
+            std::find(session_tokens.begin() + save_size, session_tokens.end(),
+                      LLAMA_TOKEN_NULL) == session_tokens.end();
+        write_state_meta(path, media_retained ? getMediaHashes()
+                                                       : std::vector<std::string>{});
+
+        // The newest snapshots within the saved prefix go with it (a trimmed save keeps shorter ones)
+        write_state_checkpoints(path, model,
+            std::vector<llama_token>(session_tokens.begin(), session_tokens.begin() + save_size),
+            completion->state_checkpoints);
+
+        return save_size;
+}
 
 bool llama_rn_context::holdState() {
     held.reset();

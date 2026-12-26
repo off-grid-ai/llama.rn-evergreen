@@ -1292,6 +1292,28 @@ completion_token_output llama_rn_context_completion::nextToken()
             ? (llama_pos) state_ckpt_prefill_interval
             : 0;
 
+    // A snapshot at the start of the prompt's last message (the last entry of
+    // computeMessageBoundaries: just past the final "<|im_start|>" before
+    // "assistant"), on every text prompt, warm turns too. The next turn always
+    // shares the prompt up to there, and usually differs right after it: the
+    // generation prompt ends "assistant\n<think>\n" (or an empty think block
+    // when thinking is off) while the app sends the reply back as
+    // "assistant\n" + content. llama-server's placement (4 and 4 + n_ubatch
+    // tokens before the prompt end, update_slots, llama.cpp #20288) lands after
+    // that split for these templates, and a hybrid model cannot roll back past
+    // its newest snapshot, so it would read two replies again instead of one.
+    // Text prompts only (media is captured by processMedia's callback).
+    std::vector<llama_pos> prompt_end_ckpts;
+    if (state_cache_enabled && state_cache_capture_allowed && n_past < (llama_pos) num_prompt_tokens &&
+        num_prompt_tokens <= embd.size() &&
+        std::find(embd.begin(), embd.begin() + num_prompt_tokens, LLAMA_TOKEN_NULL) == embd.begin() + num_prompt_tokens) {
+        const std::vector<llama_token> prompt(embd.begin(), embd.begin() + num_prompt_tokens);
+        const auto bounds = computeMessageBoundaries(prompt, /*min_gap*/ 1);
+        if (!bounds.empty() && bounds.back() > n_past) {
+            prompt_end_ckpts.push_back(bounds.back());
+        }
+    }
+
     bool tg = true;
     while (n_past < embd.size())
     {
@@ -1310,6 +1332,11 @@ completion_token_output llama_rn_context_completion::nextToken()
             const llama_pos next_ckpt = (n_past / prefill_interval + 1) * prefill_interval;
             if (next_ckpt < (llama_pos) num_prompt_tokens) {
                 decode_to = std::min(decode_to, next_ckpt);
+            }
+        }
+        for (const llama_pos target : prompt_end_ckpts) {
+            if (target > n_past && target < decode_to) {
+                decode_to = target;
             }
         }
         int n_eval = (int)(decode_to - n_past);
@@ -1410,16 +1437,17 @@ completion_token_output llama_rn_context_completion::nextToken()
                  n_past % prefill_interval == 0) {
             captureStateCheckpoint();
         }
+        if (std::find(prompt_end_ckpts.begin(), prompt_end_ckpts.end(), n_past) != prompt_end_ckpts.end()) {
+            captureStateCheckpoint();
+        }
     }
 
-    // Prompt end not captured: the next turn's frontier capture covers it.
     if (prompt_checkpoint_pending && n_past >= (llama_pos) num_prompt_tokens) {
         prompt_checkpoint_pending = false;
     }
 
     // No snapshots during generation: a stable append reuses the reply via
-    // seq_rm; otherwise the next ingest reprocesses it once and lays a boundary
-    // snapshot after it.
+    // seq_rm; otherwise the next turn rolls back to a near-prompt-end snapshot.
 
     if (parent_ctx->params.n_predict == 0)
     {

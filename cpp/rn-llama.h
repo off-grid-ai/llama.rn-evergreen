@@ -59,6 +59,18 @@ bool model_uses_mrope(const llama_model *model);
 // write_state_meta removes a stale sidecar when hashes is empty.
 void write_state_meta(const std::string &state_path, const std::vector<std::string> &bitmap_hashes);
 std::vector<std::string> read_state_meta(const std::string &state_path);
+// A session file's hybrid/recurrent snapshots (state checkpoints) live in a
+// second sidecar, <state_path>.ckpt, so a loaded chat can roll back as far as
+// it could before it was saved (without them a Qwen3.5 chat reads its whole
+// history again on the next message). write_ removes the sidecar when empty;
+// read_ keeps only snapshots whose tokens are a prefix of `loaded`.
+struct rn_state_checkpoint;
+// The header names the model and hashes the saved token list: a sidecar from
+// another model, or from an older save of the chat, is ignored whole.
+void write_state_checkpoints(const std::string &state_path, const llama_model *model,
+                             const std::vector<llama_token> &saved, const std::vector<rn_state_checkpoint> &checkpoints);
+std::vector<rn_state_checkpoint> read_state_checkpoints(const std::string &state_path, const llama_model *model,
+                                                        const std::vector<llama_token> &loaded);
 
 // Token pieces are raw bytes (a multi-byte character can split across tokens;
 // malformed generations can emit stray bytes), while consumers of generated
@@ -283,6 +295,11 @@ struct llama_rn_context {
     // holdState() copies sequence 0 and its bookkeeping to RAM, restoreHeldState() puts it back.
     // Both return false, changing nothing, when there is nothing to hold or the state cannot be
     // copied (parallel slots, a speculative draft with its own memory).
+    // Session files (chat switch): the whole memory plus its token list, the
+    // media hashes and the hybrid/recurrent snapshots. Throw on failure.
+    // loadSessionFile leaves completion->embd = the loaded tokens (may be empty).
+    int saveSessionFile(const std::string &path, int size);
+    void loadSessionFile(const std::string &path);
     bool holdState();
     // Off: holdState() refuses on an OpenCL GPU (see holdState). Only the
     // on-device test turns it on, to check the OpenCL restore on a real Adreno.
