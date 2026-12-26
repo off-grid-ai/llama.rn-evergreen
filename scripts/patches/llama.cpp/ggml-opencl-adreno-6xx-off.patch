@@ -1,0 +1,30 @@
+Adreno 6xx is not listed as an OpenCL device: its compiler crashed the process (A52s 642L, S21 FE 660: SIGSEGV in
+libllvm-qcom.so) or ran out of memory (S21 Ultra 660: err -6) on ggml kernels, Test Lab 26 Dec 2026. Upstream
+targets Adreno 7xx/8xx. GGML_OPENCL_ALLOW_ADRENO_6XX=1 lists it anyway, for testing.
+
+diff --git a/ggml/src/ggml-opencl/ggml-opencl.cpp b/ggml/src/ggml-opencl/ggml-opencl.cpp
+index efd0a438..9ac0b3fb 100644
+--- a/ggml/src/ggml-opencl/ggml-opencl.cpp
++++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
+@@ -726,6 +726,21 @@ static bool ggml_opencl_is_device_supported(ggml_backend_dev_t dev) {
+         if (dev_ctx->adreno_gen == ADRENO_GPU_GEN::ADRENO_UNKNOWN) {
+             dev_ctx->adreno_gen = get_adreno_gpu_gen(dev_ctx->device_name.c_str());
+         }
++
++        // Adreno 6xx is not used: its OpenCL compiler crashed the process on ggml's subgroup kernels (Galaxy A52s,
++        // Adreno 642L; S21 FE, Adreno 660: SIGSEGV in libllvm-qcom.so, which nothing can catch) or ran out of memory
++        // building them (S21 Ultra, Adreno 660: err -6), Test Lab 26 Dec 2026. Upstream targets Adreno 7xx and 8xx.
++        // GGML_OPENCL_ALLOW_ADRENO_6XX=1 lists it anyway, for testing.
++        if (dev_ctx->adreno_gen == ADRENO_GPU_GEN::A6X) {
++            const char * allow = getenv("GGML_OPENCL_ALLOW_ADRENO_6XX");
++            if (allow == nullptr || atoi(allow) == 0) {
++                GGML_LOG_WARN("ggml_opencl: %s: OpenCL is not used on Adreno 6xx (its compiler crashes or runs out of "
++                              "memory on these kernels); the CPU runs models on this phone\n", dev_ctx->device_version.c_str());
++                return false;
++            }
++            GGML_LOG_WARN("ggml_opencl: %s: Adreno 6xx allowed by GGML_OPENCL_ALLOW_ADRENO_6XX (test only)\n",
++                          dev_ctx->device_version.c_str());
++        }
+     } else if (strstr(dev_ctx->device_name.c_str(), "Intel")) {
+         dev_ctx->gpu_family = GPU_FAMILY::INTEL;
+     } else {
