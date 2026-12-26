@@ -1,8 +1,10 @@
 #include "cl-common.h"
 #include "ops.h"
 
+#include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <fstream>
 #include <stdexcept>
@@ -24,7 +26,26 @@ std::string read_file(const std::string &path) {
 // optional FA variants that may exhaust the Adreno compiler at large DK.
 // when the compiler returns CL_OUT_OF_HOST_MEMORY/CL_OUT_OF_RESOURCES (seen with DK>=256/512)
 // for FA programs, do clFinish the queue to free up resources, then rebuild (up to 3x)
-// if retry_queue is provided
+// if retry_queue is provided.
+// Every build retries those two errors, queue or not, and unloads the platform compiler first: on a Galaxy S21
+// Ultra (Adreno 660) one kernel-load program failed with -6 and an empty build log, which refused the whole GPU.
+
+// The program's first kernel, to name it in logs when the caller gave no tag.
+static std::string cl_program_first_kernel(const char * src) {
+    const char * p = strstr(src, "kernel void ");
+    if (p == nullptr) { return "a program"; }
+    p += strlen("kernel void ");
+    const char * e = p;
+    while (*e && (isalnum((unsigned char) *e) || *e == '_')) { ++e; }
+    return e > p ? std::string(p, e - p) : std::string("a program");
+}
+
+static std::string cl_device_driver(cl_device_id dev) {
+    char buf[512] = {0};
+    if (clGetDeviceInfo(dev, CL_DRIVER_VERSION, sizeof(buf) - 1, buf, NULL) != CL_SUCCESS) { return "unknown"; }
+    return buf;
+}
+
 static cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev, const char* program_buffer, const std::string &compile_opts, bool fatal, const char *tag, cl_command_queue retry_queue, cl_int *build_err = nullptr) {
     if (build_err) { *build_err = CL_SUCCESS; }
     if (tag) { GGML_LOG_INFO("ggml_opencl: compiling %s\n", tag); }
@@ -36,7 +57,8 @@ static cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev,
 
     program_size = strlen(program_buffer);
 
-    const int max_attempts = retry_queue ? 3 : 1;
+    const std::string name = (tag && tag[0]) ? std::string(tag) : cl_program_first_kernel(program_buffer);
+    const int max_attempts = 3;
     for (int attempt = 0; attempt < max_attempts; ++attempt) {
         p = clCreateProgramWithSource(ctx, 1, (const char**)&program_buffer, &program_size, &err);
         if(err < 0) {
@@ -52,11 +74,15 @@ static cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev,
         }
 
         const bool transient = (err == CL_OUT_OF_HOST_MEMORY || err == CL_OUT_OF_RESOURCES);
-        if (retry_queue && transient && attempt + 1 < max_attempts) {
+        if (transient && attempt + 1 < max_attempts) {
             clReleaseProgram(p);
-            GGML_LOG_WARN("ggml_opencl: transient compile failure (err=%d)%s%s - clFinish + retry (%d/%d)\n",
-                err, tag ? " building " : "", tag ? tag : "", attempt + 2, max_attempts);
-            clFinish(retry_queue);  // drain in-flight ops holding driver host-heap
+            GGML_LOG_WARN("ggml_opencl: transient compile failure (err=%d) building %s - compiler unload + retry (%d/%d)\n",
+                err, name.c_str(), attempt + 2, max_attempts);
+            if (retry_queue) { clFinish(retry_queue); }  // drain in-flight ops holding driver host-heap
+            cl_platform_id platform;
+            if (clGetDeviceInfo(dev, CL_DEVICE_PLATFORM, sizeof(platform), &platform, NULL) == CL_SUCCESS) {
+                clUnloadPlatformCompiler(platform);  // the driver frees its compiler's memory; the next build reloads it
+            }
             continue;
         }
 
@@ -65,7 +91,7 @@ static cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev,
         program_log = (char*) malloc(log_size + 1);
         program_log[log_size] = '\0';
         clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, log_size + 1, program_log, NULL);
-        GGML_LOG_ERROR("ggml_opencl: kernel compile error (err=%d)%s%s:\n\n%s\n", err, tag ? " building " : "", tag ? tag : "", program_log);
+        GGML_LOG_ERROR("ggml_opencl: kernel compile error (err=%d) building %s (driver: %s):\n\n%s\n", err, name.c_str(), cl_device_driver(dev).c_str(), program_log);
         free(program_log);
         clReleaseProgram(p);
         if (fatal) {

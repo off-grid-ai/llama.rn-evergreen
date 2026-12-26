@@ -204,6 +204,11 @@ static ggml_cl_compiler_version get_adreno_cl_compiler_version(const char *drive
     std::string driver_ver_str(driver_version);
     ADRENO_CL_COMPILER_TYPE type = ADRENO_CL_COMPILER_TYPE::E031;
     size_t compiler_ver_pos = driver_ver_str.find("E031");
+    // Some drivers spell it "EV031.35.01.12" (Adreno 660); the version layout after the first letter is the same.
+    if (compiler_ver_pos == std::string::npos) {
+        compiler_ver_pos = driver_ver_str.find("EV031");
+        if (compiler_ver_pos != std::string::npos) { compiler_ver_pos += 1; }
+    }
     size_t compiler_ver_len = 13;
     size_t compiler_major_offset = 5;
     size_t compiler_minor_offset = 8;
