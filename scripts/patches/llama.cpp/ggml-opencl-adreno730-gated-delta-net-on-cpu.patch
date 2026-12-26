@@ -1,0 +1,15 @@
+--- a/ggml/src/ggml-opencl/ggml-opencl.cpp
++++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
+@@ -2072,6 +2072,12 @@
+             }
+         case GGML_OP_GATED_DELTA_NET:
+             {
++                // Adreno 730 (S22 Ultra, OnePlus 10T) gives wrong answers with this kernel, and
++                // only this op: with it on the CPU (GGML_OPENCL_OPFILTER=GATED_DELTA_NET) the
++                // replies are right at 12.6-13.1 tok/s. Every other op stays on the GPU.
++                if (strstr(dev_ctx->device_name.c_str(), "730")) {
++                    return false;
++                }
+                 // Match the Vulkan backend: only F32 -> F32, S_v in {16, 32, 64, 128}.
+                 if (op->src[0]->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32) {
+                     return false;
