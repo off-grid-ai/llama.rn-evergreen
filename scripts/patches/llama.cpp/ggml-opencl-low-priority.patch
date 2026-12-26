@@ -1,0 +1,70 @@
+The GPU also draws the phone's screen. At the driver's default priority, half the frames were late (up to 0.4 s) while a
+prompt was read on a OnePlus Nord 5 (Adreno 735). At low priority, none were. Off: GGML_OPENCL_LOW_PRIORITY=0.
+diff --git a/ggml/src/ggml-opencl/ggml-opencl.cpp b/ggml/src/ggml-opencl/ggml-opencl.cpp
+index 45ed41676..fbfe0d455 100644
+--- a/ggml/src/ggml-opencl/ggml-opencl.cpp
++++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
+@@ -351,6 +351,32 @@ struct ggml_cl_pin_self {
+ #endif // __linux__
+ 
+ // Look for available and suitable devices.
++// cl_qcom_priority_hint: the Khronos headers we build with do not have it.
++#ifndef CL_CONTEXT_PRIORITY_HINT_QCOM
++#define CL_CONTEXT_PRIORITY_HINT_QCOM 0x40C9
++#define CL_PRIORITY_HINT_LOW_QCOM     0x40CC
++#endif
++
++// GGML_OPENCL_LOW_PRIORITY=0 leaves the driver's default.
++static bool ggml_cl_use_low_priority(const std::vector<cl_device_id> & devices) {
++    const char * env = getenv("GGML_OPENCL_LOW_PRIORITY");
++    if (env && atoi(env) == 0) {
++        return false;
++    }
++    for (cl_device_id device : devices) {
++        size_t size = 0;
++        if (clGetDeviceInfo(device, CL_DEVICE_EXTENSIONS, 0, NULL, &size) != CL_SUCCESS) {
++            return false;
++        }
++        std::string extensions(size, '\0');
++        if (clGetDeviceInfo(device, CL_DEVICE_EXTENSIONS, size, &extensions[0], NULL) != CL_SUCCESS ||
++            extensions.find("cl_qcom_priority_hint") == std::string::npos) {
++            return false;
++        }
++    }
++    return !devices.empty();
++}
++
+ static std::vector<ggml_backend_device> ggml_opencl_probe_devices(ggml_backend_reg * reg) {
+     std::vector<ggml_backend_device> found_devices;
+ 
+@@ -527,13 +553,27 @@ static std::vector<ggml_backend_device> ggml_opencl_probe_devices(ggml_backend_r
+ 
+     cl_int                err;
+     cl_context            shared_context;
+-    cl_context_properties properties[] = { (intptr_t) CL_CONTEXT_PLATFORM, (intptr_t) default_device->platform->id, 0 };
++    cl_context_properties properties[] = { (intptr_t) CL_CONTEXT_PLATFORM, (intptr_t) default_device->platform->id, 0, 0, 0 };
++
++    // The GPU also draws the screen: at low priority the screen's frames go ahead of ours.
++    const bool low_priority = ggml_cl_use_low_priority(device_ids);
++    if (low_priority) {
++        properties[2] = CL_CONTEXT_PRIORITY_HINT_QCOM;
++        properties[3] = CL_PRIORITY_HINT_LOW_QCOM;
++    }
+ 
+     {
+         // Driver threads created here inherit the caller's affinity.
+         ggml_cl_pin_self pin;
+-        CL_CHECK(
+-            (shared_context = clCreateContext(properties, device_ids.size(), device_ids.data(), NULL, NULL, &err), err));
++        shared_context = clCreateContext(properties, device_ids.size(), device_ids.data(), NULL, NULL, &err);
++        if (err != CL_SUCCESS && low_priority) {
++            GGML_LOG_WARN("ggml_opencl: the driver refused low priority (err=%d), using its default\n", err);
++            properties[2] = 0;
++            shared_context = clCreateContext(properties, device_ids.size(), device_ids.data(), NULL, NULL, &err);
++        } else {
++            GGML_LOG_INFO("ggml_opencl: priority: %s\n", low_priority ? "low, the screen goes first" : "the driver's default");
++        }
++        CL_CHECK(err);
+     }
+ 
+     for (auto dev = candidate_devices, dev_end = candidate_devices + n_candidate_devices; dev != dev_end; dev++) {
