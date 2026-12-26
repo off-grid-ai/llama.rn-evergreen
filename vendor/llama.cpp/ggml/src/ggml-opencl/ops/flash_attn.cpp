@@ -1682,7 +1682,7 @@ static bool ggml_cl_flash_attn_reconstruct_aos(
     const size_t n_blocks = (size_t) ggml_nelements(soa_src) / ggml_blck_size(soa_src->type);
     size_t global_work_size[] = { n_blocks, 1, 1 };
     size_t local_work_size[]  = { 1, 1, 1 };
-    CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, kernel, 3, NULL,
+    CL_CHECK_KERNEL(kernel, clEnqueueNDRangeKernel(backend_ctx->queue, kernel, 3, NULL,
                                     global_work_size, local_work_size, 0, NULL, NULL));
 
     out_buf    = temp.data;
@@ -1762,7 +1762,7 @@ static bool ggml_cl_flash_attn_dequant_kv_gpu(
     CL_CHECK(clSetKernelArg(kernel, 9, sizeof(cl_mem),   &temp.data));
 
     size_t global_ws[3] = { (size_t) nblk0_arg, (size_t) ne1_arg, (size_t) ne2_arg * (size_t) ne3_arg };
-    CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, kernel, 3, NULL,
+    CL_CHECK_KERNEL(kernel, clEnqueueNDRangeKernel(backend_ctx->queue, kernel, 3, NULL,
                                     global_ws, NULL, 0, NULL, NULL));
 
     out_buf    = temp.data;

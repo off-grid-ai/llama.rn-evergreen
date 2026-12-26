@@ -219,7 +219,7 @@ static void transpose_2d(
 
     size_t local_size[3] = {64, 1, 1};
     size_t global_size[3] = {(size_t)stride, (size_t)rows, 1};;
-    CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, kernel, 3, NULL,
+    CL_CHECK_KERNEL(kernel, clEnqueueNDRangeKernel(backend_ctx->queue, kernel, 3, NULL,
         global_size, auto_local ? NULL : local_size, 0, NULL, NULL));
 
     if (blocking) {

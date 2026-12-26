@@ -1326,7 +1326,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
                 size_t global[] = { 512 };
                 size_t local[] = { 64 };
                 cl_event evt;
-                CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, export_grid, 1, nullptr, global, local, 0, nullptr, &evt));
+                CL_CHECK_KERNEL(export_grid, clEnqueueNDRangeKernel(backend_ctx->queue, export_grid, 1, nullptr, global, local, 0, nullptr, &evt));
                 CL_CHECK(clWaitForEvents(1, &evt));
                 CL_CHECK(clReleaseEvent(evt));
                 CL_CHECK(clReleaseKernel(export_grid));
@@ -1395,7 +1395,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
                 size_t global[] = { 1024 };
                 size_t local[] = { 64 };
                 cl_event evt;
-                CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, export_grid, 1, nullptr, global, local, 0, nullptr, &evt));
+                CL_CHECK_KERNEL(export_grid, clEnqueueNDRangeKernel(backend_ctx->queue, export_grid, 1, nullptr, global, local, 0, nullptr, &evt));
                 CL_CHECK(clWaitForEvents(1, &evt));
                 CL_CHECK(clReleaseEvent(evt));
                 CL_CHECK(clReleaseKernel(export_grid));
@@ -1464,7 +1464,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
                 size_t global[] = { 2048 };
                 size_t local[] = { 64 };
                 cl_event evt;
-                CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, export_grid, 1, nullptr, global, local, 0, nullptr, &evt));
+                CL_CHECK_KERNEL(export_grid, clEnqueueNDRangeKernel(backend_ctx->queue, export_grid, 1, nullptr, global, local, 0, nullptr, &evt));
                 CL_CHECK(clWaitForEvents(1, &evt));
                 CL_CHECK(clReleaseEvent(evt));
                 CL_CHECK(clReleaseKernel(export_grid));
@@ -1551,7 +1551,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
                 size_t global[] = { 2048 };
                 size_t local[] = { 64 };
                 cl_event evt;
-                CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, export_grid, 1, nullptr, global, local, 0, nullptr, &evt));
+                CL_CHECK_KERNEL(export_grid, clEnqueueNDRangeKernel(backend_ctx->queue, export_grid, 1, nullptr, global, local, 0, nullptr, &evt));
                 CL_CHECK(clWaitForEvents(1, &evt));
                 CL_CHECK(clReleaseEvent(evt));
                 CL_CHECK(clReleaseKernel(export_grid));
@@ -1706,7 +1706,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
                 size_t global[] = { 512 };
                 size_t local[] = { 64 };
                 cl_event evt;
-                CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, export_grid, 1, nullptr, global, local, 0, nullptr, &evt));
+                CL_CHECK_KERNEL(export_grid, clEnqueueNDRangeKernel(backend_ctx->queue, export_grid, 1, nullptr, global, local, 0, nullptr, &evt));
                 CL_CHECK(clWaitForEvents(1, &evt));
                 CL_CHECK(clReleaseEvent(evt));
                 CL_CHECK(clReleaseKernel(export_grid));
@@ -1793,7 +1793,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
                 size_t global[] = { 256 };
                 size_t local[] = { 64 };
                 cl_event evt;
-                CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, export_grid, 1, nullptr, global, local, 0, nullptr, &evt));
+                CL_CHECK_KERNEL(export_grid, clEnqueueNDRangeKernel(backend_ctx->queue, export_grid, 1, nullptr, global, local, 0, nullptr, &evt));
                 CL_CHECK(clWaitForEvents(1, &evt));
                 CL_CHECK(clReleaseEvent(evt));
                 CL_CHECK(clReleaseKernel(export_grid));

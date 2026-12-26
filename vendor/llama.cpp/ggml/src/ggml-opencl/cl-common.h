@@ -69,6 +69,34 @@ typedef const void * (*get_adreno_bin_kernel_func_t)(
         }                                                           \
     } while (0)
 
+// A failed kernel launch names its kernel, so a crash report says which one failed
+// (S25 Ultra, Adreno 830: a GPU-only load once aborted in clEnqueueNDRangeKernel and
+// the report only gave the line).
+static inline const char * ggml_cl_kernel_name(cl_kernel kernel, char * buf, size_t len) {
+    if (len == 0) {
+        return "";
+    }
+    buf[0] = 0;
+    size_t got = 0;
+    if (kernel == NULL || clGetKernelInfo(kernel, CL_KERNEL_FUNCTION_NAME, len - 1, buf, &got) != CL_SUCCESS) {
+        snprintf(buf, len, "%s", "(unknown)");
+    }
+    buf[len - 1] = 0;
+    return buf;
+}
+
+#define CL_CHECK_KERNEL(kernel, err)                                                    \
+    do {                                                                                \
+        cl_int err_ = (err);                                                            \
+        if (err_ != CL_SUCCESS) {                                                       \
+            char kname_[128];                                                           \
+            ggml_cl_kernel_name((kernel), kname_, sizeof(kname_));                      \
+            GGML_LOG_ERROR("ggml_opencl: kernel %s failed to launch, error %d at %s:%d\n", \
+                kname_, err_, __FILE__, __LINE__);                                      \
+            GGML_ABORT("ggml_opencl: kernel %s failed to launch, error %d", kname_, err_); \
+        }                                                                               \
+    } while (0)
+
 //------------------------------------------------------------------------------
 // OpenCL
 //------------------------------------------------------------------------------
@@ -927,7 +955,7 @@ struct ggml_backend_opencl_context {
         }
 #ifdef GGML_OPENCL_PROFILING
         cl_event evt;
-        CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, work_dim, NULL, global_work_size, local_work_size, 0, NULL, &evt));
+        CL_CHECK_KERNEL(kernel, clEnqueueNDRangeKernel(queue, kernel, work_dim, NULL, global_work_size, local_work_size, 0, NULL, &evt));
 
         profiling_info.emplace_back();
         populateProfilingInfo(profiling_info.back(), evt, kernel, work_dim, global_work_size, local_work_size, tensor);
@@ -936,7 +964,7 @@ struct ggml_backend_opencl_context {
         }
 #else
         GGML_UNUSED(tensor);
-        CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, work_dim, NULL, global_work_size, local_work_size, 0, NULL, NULL));
+        CL_CHECK_KERNEL(kernel, clEnqueueNDRangeKernel(queue, kernel, work_dim, NULL, global_work_size, local_work_size, 0, NULL, NULL));
 #endif
     }
 

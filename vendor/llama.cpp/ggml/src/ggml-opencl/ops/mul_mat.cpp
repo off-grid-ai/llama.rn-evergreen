@@ -1691,7 +1691,7 @@ static cl_mem ggml_cl_mul_mat_dequant_quant_to_f16(
             CL_CHECK(clSetKernelArg(kernel, 4, sizeof(cl_int), &p_ne01));
             size_t gws[] = { (size_t)(((p_ne01 + 63) / 64) * 64), 1, 1 };
             size_t lws[] = { 64, 1, 1 };
-            CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, kernel, 3, NULL, gws, lws, 0, NULL, NULL));
+            CL_CHECK_KERNEL(kernel, clEnqueueNDRangeKernel(backend_ctx->queue, kernel, 3, NULL, gws, lws, 0, NULL, NULL));
             restored = true;
         } else if (tensor->type == GGML_TYPE_Q4_0 &&
                    use_adreno_kernels(backend_ctx, parent) &&
@@ -1726,7 +1726,7 @@ static cl_mem ggml_cl_mul_mat_dequant_quant_to_f16(
             const size_t n_blk = parent_nbytes / block_bytes;
             size_t gws[] = { n_blk, 1, 1 };
             size_t lws[] = { 1, 1, 1 };
-            CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, kernel, 3, NULL, gws, lws, 0, NULL, NULL));
+            CL_CHECK_KERNEL(kernel, clEnqueueNDRangeKernel(backend_ctx->queue, kernel, 3, NULL, gws, lws, 0, NULL, NULL));
 
             CL_CHECK(clReleaseMemObject(buf_tq));
             CL_CHECK(clReleaseMemObject(buf_td));
@@ -1755,7 +1755,7 @@ static cl_mem ggml_cl_mul_mat_dequant_quant_to_f16(
             const size_t n_blocks = parent_nbytes / block_bytes;
             size_t gws_rec[] = { n_blocks, 1, 1 };
             size_t lws_rec[] = { 1, 1, 1 };
-            CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, kernel, 3, NULL, gws_rec, lws_rec, 0, NULL, NULL));
+            CL_CHECK_KERNEL(kernel, clEnqueueNDRangeKernel(backend_ctx->queue, kernel, 3, NULL, gws_rec, lws_rec, 0, NULL, NULL));
         }
 
         (void) parent_row_blocks;
@@ -1829,7 +1829,7 @@ static cl_mem ggml_cl_mul_mat_dequant_quant_to_f16(
 
     size_t gws[3] = { (size_t) nblk0, (size_t) ne1_, (size_t) (ne2_ * ne3_) };
     size_t lws[3] = { 1, 1, 1 };
-    CL_CHECK(clEnqueueNDRangeKernel(backend_ctx->queue, dq_kernel, 3, NULL, gws, lws, 0, NULL, NULL));
+    CL_CHECK_KERNEL(dq_kernel, clEnqueueNDRangeKernel(backend_ctx->queue, dq_kernel, 3, NULL, gws, lws, 0, NULL, NULL));
 
     // release the reconstructed aos if
     //  1. it was actually reconstructed
