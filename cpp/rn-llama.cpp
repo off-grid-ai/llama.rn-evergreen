@@ -1436,6 +1436,27 @@ bool llama_rn_context::holdState() {
         completion->spec != nullptr || completion->embd.empty()) {
         return false;
     }
+#ifdef GGML_USE_OPENCL
+    // No right answer after an OpenCL restore has been seen yet: with flash
+    // attention off the V cache is transposed, so the restore is many partial
+    // copies, and upstream llama.rn (#230) found OpenCL state save/load wrong
+    // unless kv_unified is on and flash attention off. Until a real Adreno
+    // answers the next message the same as a clear cache, refuse: the next
+    // turn reads its history again (slow), never from a wrong state.
+    if (params.n_gpu_layers > 0 && llama_init != nullptr && llama_init->model() != nullptr) {
+        for (const auto &dev_info : llama_init->model()->devices) {
+            if (dev_info.dev != nullptr && strncmp(ggml_backend_dev_name(dev_info.dev), "GPUOpenCL", 9) == 0) {
+                if (!allow_opencl_hold) {
+                    LOG_WARNING("holdState: not on the OpenCL GPU (its state restore is unproven); the next turn reads its history again");
+                    return false;
+                }
+                // Test-only bypass: loud every time, so a stray one in any build shows in logcat.
+                LOG_ERROR("!!! holdState: OpenCL GUARD BYPASSED (allow_opencl_hold, test only) - holding state on the OpenCL GPU, whose restore is unproven !!!");
+                break;
+            }
+        }
+    }
+#endif
     auto h = std::make_shared<held_state>();
     try {
         h->data.resize(llama_state_seq_get_size(ctx, 0));

@@ -175,3 +175,15 @@ add_executable(stop_latency_test
 )
 target_include_directories(stop_latency_test PRIVATE ${RNLLAMA_INCLUDE_DIRS})
 target_link_libraries(stop_latency_test PRIVATE mediandk log android)
+
+# The same test linked against the app's own prebuilt engine library (OpenCL +
+# Hexagon, dotprod + i8mm), so a phone runs exactly what the app runs:
+#   -DRNLLAMA_ENGINE_SO=<path>/librnllama_v8_2_dotprod_i8mm_hexagon_opencl.so
+if(RNLLAMA_ENGINE_SO)
+    add_library(rnllama_engine SHARED IMPORTED)
+    set_target_properties(rnllama_engine PROPERTIES IMPORTED_LOCATION ${RNLLAMA_ENGINE_SO})
+    add_executable(stop_latency_app ${CMAKE_CURRENT_SOURCE_DIR}/../stop_latency_test.cpp)
+    target_include_directories(stop_latency_app PRIVATE ${RNLLAMA_INCLUDE_DIRS})
+    target_compile_definitions(stop_latency_app PRIVATE GGML_USE_OPENCL)
+    target_link_libraries(stop_latency_app PRIVATE rnllama_engine log android)
+endif()

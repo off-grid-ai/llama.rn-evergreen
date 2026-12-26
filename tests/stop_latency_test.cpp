@@ -52,6 +52,11 @@ static std::string render(llama_rn_context &ctx, const json &msgs) {
     return cp.prompt.str();
 }
 
+static size_t prompt_c_tokens_hint(llama_rn_context &ctx, const std::string &prompt) {
+    const bool add_bos = llama_vocab_get_add_bos(llama_model_get_vocab(ctx.model));
+    return ::common_tokenize(ctx.ctx, prompt, add_bos, true).size();
+}
+
 static Run answer(llama_rn_context &ctx, const std::string &prompt, int max_new) {
     auto *c = ctx.completion;
     ctx.params.prompt = prompt;
@@ -93,13 +98,17 @@ int main(int argc, char **argv) {
     params.n_batch = 512;   // as the app sets them (llmHelpers.ts: n_batch == n_ubatch)
     params.n_ubatch = 512;
     params.cpuparams.n_threads = threads;
-    params.n_gpu_layers = 0;
-    params.no_kv_offload = true;
+    // RNLLAMA_NGL=99 puts every layer on the GPU (OpenCL on Adreno), as the app's GPU setting does.
+    const char *ngl_env = getenv("RNLLAMA_NGL");
+    params.n_gpu_layers = ngl_env ? std::atoi(ngl_env) : 0;
+    params.no_kv_offload = params.n_gpu_layers == 0;
     params.sampling.temp = 0.0f;
     params.sampling.top_k = 1;
     params.sampling.user_sampling_config |= COMMON_PARAMS_SAMPLING_CONFIG_TEMP | COMMON_PARAMS_SAMPLING_CONFIG_TOP_K;
     if (!ctx.loadModel(params)) { std::fprintf(stderr, "load failed\n"); return 2; }
     if (ctx.completion == nullptr) ctx.completion = new llama_rn_context_completion(&ctx);
+    // RN_ALLOW_OPENCL_HOLD=1: test the OpenCL restore that the engine refuses by default.
+    ctx.allow_opencl_hold = getenv("RN_ALLOW_OPENCL_HOLD") != nullptr;
     auto *c = ctx.completion;
 
     std::string notes;
@@ -271,7 +280,80 @@ int main(int argc, char **argv) {
                 after_side.reused, after_side.prompt_tokens, after_side.prompt_tokens - after_side.reused, after_side.prompt_ms,
                 after_side.reply.c_str(), ref_next.reply.c_str(), ok_side ? "SAME" : "DIFFERENT");
 
-    const bool ok_in_prompt = stopped_in_prompt && ok_e && ok_side;
+    // 8. The same as 7, done the way the app does a side job (llm.ts
+    //    keepingChatState): hold the chat's sequence before the side prompt and
+    //    put it back after, with and without Stop part-way through the side
+    //    prompt. The next chat message must read only its own new tokens.
+    struct Held { size_t reused, prompt; double first_word_ms; std::string reply; bool held, restored; };
+    auto side_then_next = [&](bool stop_side) {
+        Held h{};
+        ctx.clearCache(false); c->clearStateCheckpoints();
+        answer(ctx, prompt_c, 12);                     // the chat's reply (the same text as before: greedy)
+        h.held = ctx.holdState();
+        ctx.params.prompt = prompt_side;
+        ctx.params.n_predict = 12;
+        c->rewind(); c->initSampling(); c->loadPrompt({});
+        c->beginCompletion();
+        std::thread stopper4;
+        if (stop_side) {
+            stopper4 = std::thread([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(stop3_ms));
+                c->is_interrupted = true;
+            });
+        }
+        while (c->has_next_token && !c->is_interrupted) c->nextToken();
+        if (stopper4.joinable()) stopper4.join();
+        c->endCompletion();
+        h.restored = h.held && ctx.restoreHeldState();
+        const Run r = answer(ctx, prompt_next, 12);
+        h.reused = r.reused; h.prompt = r.prompt_tokens; h.first_word_ms = r.prompt_ms; h.reply = r.reply;
+        return h;
+    };
+    const Held held_done = side_then_next(false);
+    const Held held_stop = side_then_next(true);
+    const size_t new_tokens_next = prompt_next.size() > 0 ? (size_t) (held_done.prompt - prompt_c_tokens_hint(ctx, prompt_c)) : 0;
+    auto ok_held = [&](const Held &h) {
+        return h.held && h.restored && h.reply == ref_next.reply && h.prompt - h.reused <= new_tokens_next + 8;
+    };
+    for (const auto *hp : {&held_done, &held_stop}) {
+        std::printf("STOPTEST held side prompt (%s): held %d restored %d; next chat message reused %zu/%zu, RE-READ %zu tokens (new ~%zu), first word %.0f ms (no hold: %.0f ms), \"%s\" vs clear-cache \"%s\": %s\n",
+                    hp == &held_done ? "finished" : "stopped", hp->held, hp->restored, hp->reused, hp->prompt,
+                    hp->prompt - hp->reused, new_tokens_next, hp->first_word_ms, after_side.prompt_ms,
+                    hp->reply.c_str(), ref_next.reply.c_str(), ok_held(*hp) ? "SAME" : "DIFFERENT");
+    }
+
+    // 9. A chat switch, done as the app's saveSession / loadSession do
+    //    (JSISession.h): save the chat to a file, use the engine for another
+    //    chat, load the file back, send the chat's next message.
+    Held sess{};
+    {
+        ctx.clearCache(false); c->clearStateCheckpoints();
+        answer(ctx, prompt_c, 12);
+        const std::string path = "stop_latency_session.bin";
+        std::vector<llama_token> tokens = c->embd;
+        sess.held = llama_state_save_file(ctx.ctx, path.c_str(), tokens.data(), tokens.size());
+        answer(ctx, prompt_side, 12);                  // another chat runs meanwhile
+        auto &embd = c->embd;
+        size_t n_loaded = 0;
+        embd.resize(llama_n_ctx(ctx.ctx));
+        sess.restored = llama_state_load_file(ctx.ctx, path.c_str(), embd.data(), embd.size(), &n_loaded);
+        embd.resize(sess.restored ? n_loaded : 0);
+        auto *kv = llama_get_memory(ctx.ctx);
+        if (!sess.restored || llama_memory_seq_pos_max(kv, 0) + 1 != (llama_pos) embd.size()) {
+            llama_memory_seq_rm(kv, 0, 0, -1);
+            embd.clear();
+        }
+        c->n_past = (llama_pos) embd.size();
+        std::remove(path.c_str());
+        const Run r = answer(ctx, prompt_next, 12);
+        sess.reused = r.reused; sess.prompt = r.prompt_tokens; sess.first_word_ms = r.prompt_ms; sess.reply = r.reply;
+    }
+    std::printf("STOPTEST session save/load: saved %d loaded %d; next chat message reused %zu/%zu, RE-READ %zu tokens (new ~%zu), first word %.0f ms, \"%s\" vs clear-cache \"%s\": %s\n",
+                sess.held, sess.restored, sess.reused, sess.prompt, sess.prompt - sess.reused, new_tokens_next,
+                sess.first_word_ms, sess.reply.c_str(), ref_next.reply.c_str(), sess.reply == ref_next.reply ? "SAME" : "DIFFERENT");
+    const bool ok_sess = sess.held && sess.restored && sess.reply == ref_next.reply;
+
+    const bool ok_in_prompt = stopped_in_prompt && ok_e && ok_side && ok_held(held_done) && ok_held(held_stop) && ok_sess;
     const bool ok_a = again_a.reply == ref_a.reply;
     const bool ok_c = after_c.reply == ref_c.reply;
     const bool ok_paris = ref_a.reply.find("Paris") != std::string::npos;

@@ -284,6 +284,9 @@ struct llama_rn_context {
     // Both return false, changing nothing, when there is nothing to hold or the state cannot be
     // copied (parallel slots, a speculative draft with its own memory).
     bool holdState();
+    // Off: holdState() refuses on an OpenCL GPU (see holdState). Only the
+    // on-device test turns it on, to check the OpenCL restore on a real Adreno.
+    bool allow_opencl_hold = false;
     bool restoreHeldState();
 
 private:
