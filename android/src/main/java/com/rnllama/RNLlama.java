@@ -285,9 +285,9 @@ public class RNLlama {
           }
         }
 
-        if (!jniLoaded && hasDotProd && !hasAdreno && Build.VERSION.SDK_INT >= 28) {
-          // Mali, PowerVR and Xclipse GPUs run through Vulkan (1.1, from Android 9). Adreno stays off it: its
-          // driver fails ggml's Vulkan shaders. A Vulkan failure at load runs the model on the CPU and says so.
+        if (!jniLoaded && hasDotProd && !hasAdreno && hasVulkan12(context)) {
+          // Mali, PowerVR and Xclipse GPUs run through Vulkan. Adreno stays off it: its driver fails ggml's Vulkan
+          // shaders. A Vulkan failure at load runs the model on the CPU and says so.
           // Literal names: scripts/build-android.sh checks every one it finds here was built.
           if (hasI8mm && tryLoadLibrary("rnllama_jni_v8_2_dotprod_i8mm_vulkan")) {
             jniLoaded = true;
@@ -459,6 +459,18 @@ public class RNLlama {
     }
 
     return QUALCOMM_HINT_PATTERN.matcher(hints.toString()).find();
+  }
+
+  /** Vulkan 1.2 or later, which ggml-vulkan needs: a 1.1 driver (OnePlus Nord, Adreno 620) crashed it at start. */
+  private static boolean hasVulkan12(ReactApplicationContext context) {
+    if (Build.VERSION.SDK_INT < 28 || context == null) return false;
+    try {
+      return context.getPackageManager().hasSystemFeature(
+        android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x402000);
+    } catch (Exception e) {
+      Log.w(TAG, "Could not read the Vulkan version", e);
+      return false;
+    }
   }
 
   private static boolean hasAdrenoGpuHint() {

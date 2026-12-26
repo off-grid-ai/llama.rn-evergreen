@@ -21310,6 +21310,17 @@ bool ggml_vk_instance_debug_utils_ext_available(
 }
 
 bool ggml_vk_device_is_supported(const vk::PhysicalDevice & vkdev) {
+    // ggml uses Vulkan 1.2 calls (vkGetBufferDeviceAddress) and reads the 1.1/1.2 feature structs, which a 1.1 device
+    // does not fill: on a OnePlus Nord (Adreno 620, Vulkan 1.1) it reported bufferDeviceAddress and then called a null
+    // vkGetBufferDeviceAddress, killing the process even with no layers on the GPU. Such a device is not listed.
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(vkdev, &props);
+    if (props.apiVersion < VK_API_VERSION_1_2) {
+        GGML_LOG_INFO("ggml_vulkan: %s has Vulkan %u.%u, below the 1.2 ggml needs; not used\n", props.deviceName,
+                      VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion));
+        return false;
+    }
+
     VkPhysicalDeviceFeatures2 device_features2;
     device_features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 
