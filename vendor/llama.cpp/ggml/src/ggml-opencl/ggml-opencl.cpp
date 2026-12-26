@@ -2089,8 +2089,11 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
             {
                 // Adreno 730 (S22 Ultra, OnePlus 10T) gives wrong answers with this kernel, and
                 // only this op: with it on the CPU (GGML_OPENCL_OPFILTER=GATED_DELTA_NET) the
-                // replies are right at 12.6-13.1 tok/s. Every other op stays on the GPU.
-                if (strstr(dev_ctx->device_name.c_str(), "730")) {
+                // replies are right at 10.7-13.1 tok/s. Every other op stays on the GPU.
+                // The 10T's driver names the device just "QUALCOMM Adreno(TM)" and puts the
+                // model in the version ("OpenCL 3.0 Adreno(TM) 730"), so look at both, as the
+                // Adreno generation check does.
+                if (strstr(dev_ctx->device_name.c_str(), "730") || strstr(dev_ctx->device_version.c_str(), "730")) {
                     return false;
                 }
                 // Match the Vulkan backend: only F32 -> F32, S_v in {16, 32, 64, 128}.
