@@ -218,7 +218,60 @@ int main(int argc, char **argv) {
                 chat_before, (int) warm_reused, t2_stop.load(), t2_ret, t2_ret - t2_stop.load(), tok2 == 0 ? "yes" : "NO",
                 (int) warm_kept, again_e.reused, again_e.prompt_tokens, again_e.reply.c_str(), ref_e.reply.c_str(), ok_e ? "SAME" : "DIFFERENT");
 
-    const bool ok_in_prompt = stopped_in_prompt && ok_e;
+    // 7. Triage's case: the chat (C plus its finished reply) is followed by a
+    //    side prompt over the same history with its own system prompt (like
+    //    the "what should they ask next?" suggestion after each reply). Stop
+    //    that side prompt part-way, then send the chat's next message. The
+    //    chat's snapshot must survive: no more prompt tokens re-read than on
+    //    the build without the fix, and the answer right.
+    ctx.clearCache(false); c->clearStateCheckpoints();
+    json chat = msgs_c;
+    {
+        const Run warm = answer(ctx, prompt_c, 12); // the chat's reply, as in the app
+        chat.push_back({{"role", "assistant"}, {"content", warm.reply}});
+    }
+    json side = json::array({{{"role", "system"}, {"content", "You suggest the questions a user could ask next. Reply with three short questions."}}});
+    for (size_t i = 1; i < chat.size(); i++) side.push_back(chat[i]);
+    side.push_back({{"role", "user"}, {"content", "What should they ask next?"}});
+    const std::string prompt_side = render(ctx, side);
+    ctx.params.prompt = prompt_side;
+    ctx.params.n_predict = 12;
+    c->rewind(); c->initSampling(); c->loadPrompt({});
+    const double side_new = (double) c->num_prompt_tokens - (double) c->n_past;
+    c->beginCompletion();
+    const int stop3_ms = (int) (ref_a.prompt_ms / std::max<size_t>(1, ref_a.prompt_tokens) * side_new * stop_fraction);
+    std::atomic<double> t3_stop{-1};
+    const auto t3 = clk::now();
+    std::thread stopper3([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(stop3_ms));
+        t3_stop = ms_since(t3);
+        c->is_interrupted = true;
+    });
+    int tok3 = 0;
+    while (c->has_next_token && !c->is_interrupted) {
+        completion_token_output out = c->nextToken();
+        if (out.tok != -1) tok3++;
+    }
+    const double t3_ret = ms_since(t3);
+    stopper3.join();
+    c->endCompletion();
+    json next = chat;
+    next.push_back({{"role", "user"}, {"content", "What is the capital of Germany? Answer in one word."}});
+    const std::string prompt_next = render(ctx, next);
+    const auto t_next = clk::now();
+    const Run after_side = answer(ctx, prompt_next, 12);
+    const double next_first_word_ms = ms_since(t_next) - 0; // includes the reply tokens; prompt_ms below is to first token
+    (void) next_first_word_ms;
+    ctx.clearCache(false); c->clearStateCheckpoints();
+    const Run ref_next = answer(ctx, prompt_next, 12);
+    const bool ok_side = after_side.reply == ref_next.reply && tok3 == 0 &&
+                         ref_next.reply.find("Berlin") != std::string::npos;
+    std::printf("STOPTEST side prompt: %zu new tokens, stop at %.0f ms -> %.0f ms (LATENCY %.0f ms), in prompt %s; next chat message: reused %zu/%zu, RE-READ %zu tokens, first word %.0f ms, \"%s\" vs clear-cache \"%s\": %s\n",
+                (size_t) side_new, t3_stop.load(), t3_ret, t3_ret - t3_stop.load(), tok3 == 0 ? "yes" : "NO",
+                after_side.reused, after_side.prompt_tokens, after_side.prompt_tokens - after_side.reused, after_side.prompt_ms,
+                after_side.reply.c_str(), ref_next.reply.c_str(), ok_side ? "SAME" : "DIFFERENT");
+
+    const bool ok_in_prompt = stopped_in_prompt && ok_e && ok_side;
     const bool ok_a = again_a.reply == ref_a.reply;
     const bool ok_c = after_c.reply == ref_c.reply;
     const bool ok_paris = ref_a.reply.find("Paris") != std::string::npos;

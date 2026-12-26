@@ -166,3 +166,12 @@ add_executable(video_test
 )
 target_include_directories(video_test PRIVATE ${RNLLAMA_INCLUDE_DIRS})
 target_link_libraries(video_test PRIVATE ${LOG_LIB} m dl ${RNLLAMA_VIDEO_LIBS})
+
+# Stop while the prompt is being read (CPU): stop latency, and the answers after it.
+#   ./stop_latency_test <model.gguf> [threads] [stop_fraction]
+add_executable(stop_latency_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/../stop_latency_test.cpp
+    ${RNLLAMA_COMMON_SOURCES}
+)
+target_include_directories(stop_latency_test PRIVATE ${RNLLAMA_INCLUDE_DIRS})
+target_link_libraries(stop_latency_test PRIVATE mediandk log android)
