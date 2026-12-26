@@ -684,11 +684,17 @@ static bool is_vulkan_device(ggml_backend_dev_t dev) {
     return name != nullptr && strcmp(name, "Vulkan") == 0;
 }
 
-static bool is_adreno_vulkan_device(ggml_backend_dev_t dev) {
+// Vulkan runs only on Arm Mali and Samsung Xclipse GPUs (an S24's Xclipse 940 matched the CPU word for word, Test
+// Lab 26 Dec 2026). Others are refused: Adreno (its driver fails ggml's shaders; on a Nord 5 it was slower than the
+// CPU and lost the device) and PowerVR (a Pixel 10's DXT-48 answered "8888..." with no error, same Test Lab run).
+static bool is_refused_vulkan_device(ggml_backend_dev_t dev) {
     if (!is_vulkan_device(dev)) return false;
     const char * desc = ggml_backend_dev_description(dev);
-    return desc != nullptr && strstr(desc, "Adreno") != nullptr;
+    if (desc == nullptr) return true;
+    return strstr(desc, "Mali") == nullptr && strstr(desc, "Xclipse") == nullptr;
 }
+
+static std::string refused_vulkan_reason(const common_params & p);
 
 // The GPUs this load can put work on: the listed ones, or every GPU when the list is empty (llama.cpp's
 // own pick). A listed GPU counts even with no layers on it, since big batches can still go there (op offload).
@@ -707,23 +713,33 @@ static std::vector<ggml_backend_dev_t> load_gpus(const common_params & p) {
     return gpus;
 }
 
-static bool load_uses_vulkan(const common_params & p, bool adreno_only = false) {
+static bool load_uses_vulkan(const common_params & p, bool refused_only = false) {
     for (auto dev : load_gpus(p)) {
-        if (adreno_only ? is_adreno_vulkan_device(dev) : is_vulkan_device(dev)) return true;
+        if (refused_only ? is_refused_vulkan_device(dev) : is_vulkan_device(dev)) return true;
     }
     return false;
 }
 
-// Takes Vulkan devices (all, or only Adreno ones) off the load. The list stays null-terminated, so an empty
+// Takes Vulkan devices (all, or only refused ones) off the load. The list stays null-terminated, so an empty
 // one means the CPU alone and llama.cpp does not fall back to its own GPU pick.
-static void drop_vulkan_devices(common_params & p, bool adreno_only) {
+static void drop_vulkan_devices(common_params & p, bool refused_only) {
     std::vector<ggml_backend_dev_t> kept;
     for (auto dev : load_gpus(p)) {
-        if (adreno_only ? is_adreno_vulkan_device(dev) : is_vulkan_device(dev)) continue;
+        if (refused_only ? is_refused_vulkan_device(dev) : is_vulkan_device(dev)) continue;
         kept.push_back(dev);
     }
     kept.push_back(nullptr);
     p.devices = kept;
+}
+
+static std::string refused_vulkan_reason(const common_params & p) {
+    for (auto dev : load_gpus(p)) {
+        if (is_refused_vulkan_device(dev)) {
+            const char * desc = ggml_backend_dev_description(dev);
+            return std::string("Vulkan is used only on Mali and Xclipse GPUs, not on ") + (desc ? desc : "this GPU");
+        }
+    }
+    return "";
 }
 
 // Builds the Vulkan pipelines a reply needs, so a driver that refuses one fails here, at load, where the CPU
@@ -759,7 +775,7 @@ static void warm_up_vulkan(llama_context * lctx) {
 }
 
 // A side model (picture projector, vocoder) that asks for the GPU picks its own backend, Vulkan on Mali phones:
-// after a Vulkan failure in this run, or on an Adreno phone where only Vulkan is there, it stays on the CPU.
+// after a Vulkan failure in this run, or on a GPU Vulkan is not used on, it stays on the CPU.
 static bool side_model_gpu_ok(bool use_gpu, const char * what) {
     if (!use_gpu) return false;
     std::string earlier;
@@ -767,14 +783,14 @@ static bool side_model_gpu_ok(bool use_gpu, const char * what) {
         std::lock_guard<std::mutex> lock(g_vulkan_failure_mutex);
         earlier = g_vulkan_failure;
     }
-    bool vulkan = false, adreno = false;
+    bool vulkan = false, refused = false;
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
         vulkan = vulkan || is_vulkan_device(dev);
-        adreno = adreno || is_adreno_vulkan_device(dev);
+        refused = refused || is_refused_vulkan_device(dev);
     }
-    if (vulkan && (!earlier.empty() || adreno)) {
-        LOG_WARNING("%s runs on the CPU: %s", what, adreno ? "Vulkan is not used on an Adreno GPU" : ("the Vulkan GPU failed earlier in this run (" + earlier + ")").c_str());
+    if (vulkan && (!earlier.empty() || refused)) {
+        LOG_WARNING("%s runs on the CPU: %s", what, refused ? "Vulkan is used only on Mali and Xclipse GPUs" : ("the Vulkan GPU failed earlier in this run (" + earlier + ")").c_str());
         return false;
     }
     return true;
@@ -814,10 +830,10 @@ bool llama_rn_context::loadModel(common_params &params_)
             gpu_fallback_reason = "Ran on the CPU: the Vulkan GPU failed earlier in this run (" + earlier + ")";
             LOG_WARNING("%s", gpu_fallback_reason.c_str());
         } else if (load_uses_vulkan(params, true)) {
-            // Adreno drivers fail ggml's Vulkan shaders. RNLlama.java keeps the Vulkan library off Snapdragon
-            // phones; this holds if its hint misses one.
+            // Only Mali and Xclipse (see is_refused_vulkan_device). The GPU was asked for and is not used: say why.
+            gpu_fallback_reason = "Ran on the CPU: " + refused_vulkan_reason(params);
             drop_vulkan_devices(params, true);
-            LOG_WARNING("Vulkan is not used on an Adreno GPU");
+            LOG_WARNING("%s", gpu_fallback_reason.c_str());
         }
     }
 
@@ -871,7 +887,7 @@ bool llama_rn_context::loadModel(common_params &params_)
         const auto & draft_params = params.speculative.draft;
         common_params params_dft = params;
         params_dft.devices = draft_params.devices;
-        // The draft model follows the main one: off Vulkan if it failed, never on an Adreno through Vulkan.
+        // The draft model follows the main one: off Vulkan if it failed, never on a refused Vulkan GPU.
         if (!gpu_fallback_reason.empty()) {
             drop_vulkan_devices(params_dft, false);
         } else if (load_uses_vulkan(params_dft, true)) {

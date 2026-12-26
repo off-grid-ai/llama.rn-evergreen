@@ -285,9 +285,9 @@ public class RNLlama {
           }
         }
 
-        if (!jniLoaded && hasDotProd && !hasAdreno && hasVulkan12(context)) {
-          // Mali, PowerVR and Xclipse GPUs run through Vulkan. Adreno stays off it: its driver fails ggml's Vulkan
-          // shaders. A Vulkan failure at load runs the model on the CPU and says so.
+        if (!jniLoaded && hasDotProd && !hasAdreno && hasVulkanAllowedGpu() && hasVulkan12(context)) {
+          // Mali and Xclipse GPUs run through Vulkan. Adreno and PowerVR stay off it (see hasVulkanAllowedGpu).
+          // A Vulkan failure at load runs the model on the CPU and says so.
           // Literal names: scripts/build-android.sh checks every one it finds here was built.
           if (hasI8mm && tryLoadLibrary("rnllama_jni_v8_2_dotprod_i8mm_vulkan")) {
             jniLoaded = true;
@@ -459,6 +459,25 @@ public class RNLlama {
     }
 
     return QUALCOMM_HINT_PATTERN.matcher(hints.toString()).find();
+  }
+
+  /** Mali (Tensor G1-G4, Dimensity, most Exynos) or Samsung Xclipse (Exynos 2200 on; an S24's Xclipse 940 matched
+   *  the CPU word for word): the GPUs ggml-vulkan is kept on. Adreno's driver fails its shaders, and a Pixel 10's
+   *  PowerVR answered "8888..." with no error. The engine refuses other Vulkan GPUs too; this keeps their phones from
+   *  loading the Vulkan library at all. */
+  private static boolean hasVulkanAllowedGpu() {
+    String gpu = (systemProperty("ro.hardware.vulkan") + " " + systemProperty("ro.hardware.egl")).toLowerCase();
+    return gpu.contains("mali") || gpu.contains("samsung");
+  }
+
+  private static String systemProperty(String key) {
+    try {
+      Class<?> props = Class.forName("android.os.SystemProperties");
+      Object value = props.getMethod("get", String.class).invoke(null, key);
+      return value == null ? "" : value.toString();
+    } catch (Exception e) {
+      return "";
+    }
   }
 
   /** Vulkan 1.2 or later, which ggml-vulkan needs: a 1.1 driver (OnePlus Nord, Adreno 620) crashed it at start. */
