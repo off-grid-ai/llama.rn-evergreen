@@ -8,6 +8,7 @@
 #include "nlohmann/json.hpp"
 #include "chat.h"
 #include "speculative.h"
+#include <atomic>
 #include <deque>
 
 using json = nlohmann::ordered_json;
@@ -79,7 +80,9 @@ struct llama_rn_context_completion {
 
     // Completion state fields
     bool is_predicting = false;
-    bool is_interrupted = false;
+    // Set by Stop from the JS thread; the prompt decode's abort callback reads
+    // it from the compute threads, so it must be atomic.
+    std::atomic<bool> is_interrupted{false};
     bool has_next_token = false;
     std::string prefill_text;
     std::string generated_text;
@@ -187,6 +190,10 @@ struct llama_rn_context_completion {
                                 size_t total_tokens, llama_pos &n_past_out);
     void evictStateCheckpoints();                 // enforce count / byte bounds
     void clearStateCheckpoints();                 // drop all snapshots
+    // Stop pressed while a prompt batch was decoding: llama_decode returned 2.
+    // Leave memory and embd agreeing on [0, n_past) so the next turn reuses
+    // what is valid (see the definition).
+    void recoverFromStoppedDecode(llama_pos frontier);
     void eraseStateCheckpointAt(size_t n_tokens); // drop the snapshot at a boundary
     // Drop snapshots whose state includes tokens after this position. A
     // checkpoint exactly at n_tokens represents [0, n_tokens) and stays valid.

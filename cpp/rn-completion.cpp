@@ -1,3 +1,4 @@
+#include <optional>
 #include "rn-completion.h"
 #include "rn-llama.h"
 #include "rn-tts.h"
@@ -94,6 +95,63 @@ std::vector<completion_token_output::token_prob> get_token_probabilities(
         out.push_back({cur[i].id, cur[i].p / sum});
     }
     return out;
+}
+
+namespace {
+
+// Stop while a prompt is being read: llama.cpp calls this between graph nodes
+// (CPU backend), so a 512-token batch stops in milliseconds instead of running
+// to the end (14 s for a 3B on an A52s). llama_decode then returns 2 and has
+// already removed the aborted batch's cells.
+bool completion_abort_callback(void * data) {
+    return static_cast<llama_rn_context_completion *>(data)->is_interrupted.load(std::memory_order_relaxed);
+}
+
+// Armed only around a prompt batch (more than one token). A one-token
+// generation step finishes in well under a second and the loop checks
+// is_interrupted right after it, so it is never aborted: aborting it would
+// cost hybrid models a checkpoint restore for no gain.
+struct prompt_abort_guard {
+    llama_context * ctx;
+    prompt_abort_guard(llama_context * c, llama_rn_context_completion * completion) : ctx(c) {
+        llama_set_abort_callback(ctx, completion_abort_callback, completion);
+    }
+    ~prompt_abort_guard() { llama_set_abort_callback(ctx, nullptr, nullptr); }
+    prompt_abort_guard(const prompt_abort_guard &) = delete;
+    prompt_abort_guard & operator=(const prompt_abort_guard &) = delete;
+};
+
+} // namespace
+
+void llama_rn_context_completion::recoverFromStoppedDecode(llama_pos frontier) {
+    frontier = std::clamp<llama_pos>(frontier, 0, (llama_pos) embd.size());
+    auto * mem = llama_get_memory(parent_ctx->ctx);
+    const llama_model * mdl = parent_ctx->model;
+    llama_pos keep = frontier;
+    if (llama_model_is_recurrent(mdl) || llama_model_is_hybrid(mdl)) {
+        // The abort lands between graph nodes, so some layers' recurrent state
+        // may already hold the aborted batch while others do not, and a
+        // recurrent sequence cannot drop a partial range. Go back to the
+        // longest snapshot inside [0, frontier), or start over.
+        const std::vector<llama_token> prefix(embd.begin(), embd.begin() + frontier);
+        llama_pos k = 0;
+        if (frontier > 0 && recoverStateCheckpoint(prefix, (size_t) frontier, (size_t) frontier + 1, k)) {
+            keep = k;
+        } else {
+            llama_memory_clear(mem, false);
+            keep = 0;
+        }
+    } else {
+        // Attention cells: llama_decode removed the aborted ubatch; this also
+        // drops any earlier ubatches of the same call (n_ubatch < n_batch).
+        // On SWA models the next loadPrompt checks the window as usual.
+        llama_memory_seq_rm(mem, 0, frontier, -1);
+    }
+    LOG_INFO("prompt stopped at %d/%zu tokens; memory kept to %d", (int) frontier, embd.size(), (int) keep);
+    embd.resize(keep);
+    n_past = keep;
+    prompt_checkpoint_pending = false;
+    has_next_token = false;
 }
 
 void llama_rn_context_completion::rewind() {
@@ -1294,7 +1352,19 @@ completion_token_output llama_rn_context_completion::nextToken()
                 return result;
             }
         } else {
-            const int rc = llama_decode(parent_ctx->ctx, llama_batch_get_one(&embd[n_past], n_eval));
+            int rc;
+            {
+                std::optional<prompt_abort_guard> abort_guard;
+                if (n_eval > 1) {
+                    abort_guard.emplace(parent_ctx->ctx, this);
+                }
+                rc = llama_decode(parent_ctx->ctx, llama_batch_get_one(&embd[n_past], n_eval));
+            }
+            if (rc == 2 && is_interrupted) {
+                // Stopped, not failed: no reload, no error.
+                recoverFromStoppedDecode(n_past);
+                return result;
+            }
             if (rc)
             {
                 LOG_ERROR("failed to eval, n_eval: %d, n_past: %d, n_threads: %d, embd: %s",

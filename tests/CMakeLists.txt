@@ -115,6 +115,9 @@ rnllama_test(chat_parse_utf8_test chat_parse_utf8_test.cpp)
 # Parallel decoding tests
 rnllama_test(parallel_decoding_test parallel_decoding_test.cpp)
 
+# Stop while the prompt is being read: latency, and the next answer is right
+rnllama_test(stop_latency_test stop_latency_test.cpp NATIVE_SIMD)
+
 # Decision model probe: prints the /v1/systemone response of a request, to diff
 # against llama-server
 rnllama_test(decision_probe decision_probe.cpp NATIVE_SIMD)
