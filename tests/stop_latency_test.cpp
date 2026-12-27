@@ -166,6 +166,8 @@ static Run answer(llama_rn_context &ctx, const std::string &prompt, int max_new)
 }
 
 int main(int argc, char **argv) {
+    // Line-buffered even when redirected to a file (phones, Test Lab), so each STOPTEST line shows as it happens.
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <model.gguf> [threads] [stop_fraction]\n", argv[0]);
         return 2;
