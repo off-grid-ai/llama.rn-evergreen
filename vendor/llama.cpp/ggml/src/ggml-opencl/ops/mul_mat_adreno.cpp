@@ -41,6 +41,29 @@ static bool ggml_cl_coopk_dp4a_narrow_on(const ggml_backend_opencl_context * bac
         && (op->src[0]->ne[0] % 32) == 0;
 }
 
+// The Q4_K cooperative-K kernels for 2 to 4 columns give wrong results on an Adreno 830 (A8X):
+// test-backend-ops MUL_MAT q4_K n=2..4 errors near 1.0, while n=1, n>=5 and the same widths on
+// Q4_0, Q5_K, Q6_K and Q8_0 pass. Those widths take the noshuffle GEMM there instead, as on A7X.
+// GGML_OPENCL_Q4_K_NARROW=1 turns them back on (to test a fix), =0 turns them off everywhere.
+static bool ggml_cl_q4_k_narrow_ok(const ggml_backend_opencl_context * backend_ctx) {
+    static const int env = [] {
+        const char * e = getenv("GGML_OPENCL_Q4_K_NARROW");
+        return (e && *e) ? (atoi(e) != 0 ? 1 : 0) : -1;
+    }();
+    if (env >= 0) {
+        return env == 1;
+    }
+    if (backend_ctx->gpu_family == GPU_FAMILY::ADRENO && backend_ctx->adreno_gen == ADRENO_GPU_GEN::A8X) {
+        static bool logged = false;
+        if (!logged) {
+            GGML_LOG_INFO("ggml_opencl: q4_K 2-4 column cooperative-K kernels are off on this Adreno (wrong results)\n");
+            logged = true;
+        }
+        return false;
+    }
+    return true;
+}
+
 // COOPK_NSG sizes the local reduction buffer, so a smaller workgroup requires a rebuild.
 static cl_program ggml_cl_build_program_coopk(ggml_backend_opencl_context * backend_ctx,
                                               const char * kernel_src, const char * kernel_name,
@@ -328,10 +351,21 @@ static void load_cl_kernels_gemm_coopk(ggml_backend_opencl_context * backend_ctx
 #else
         const std::string kernel_src = read_file("gemm_coopk_q4_k_q8_1_dp4a.cl");
 #endif
+        if (const char * e = getenv("GGML_OPENCL_COOPK_Q4_K_NSG")) {
+            if (atoi(e) >= 2) {
+                backend_ctx->mul_mat.nsg_coopk_dp4a_q4_k        = atoi(e);
+                backend_ctx->mul_mat.nsg_coopk_dp4a_q4_k_bin_c4 = atoi(e);
+                backend_ctx->mul_mat.nsg_coopk_dp4a_q4_k_bin_c2 = atoi(e);
+            }
+        }
         ggml_cl_coopk_build_narrow(backend_ctx, kernel_src, "kernel_gemm_coopk_q4_k_q8_1_dp4a",
                                  backend_ctx->mul_mat.rows_coopk_dp4a_q4_k, backend_ctx->mul_mat.nsg_coopk_dp4a_q4_k,
                                  backend_ctx->mul_mat.kernel_gemm_coopk_q4_k_q8_1_dp4a_c4,
                                  backend_ctx->mul_mat.kernel_gemm_coopk_q4_k_q8_1_dp4a_c2);
+        GGML_LOG_INFO("ggml_opencl: q4_K coopk narrow: rows %d nsg %d c4 %s c2 %s\n",
+            backend_ctx->mul_mat.rows_coopk_dp4a_q4_k, backend_ctx->mul_mat.nsg_coopk_dp4a_q4_k,
+            backend_ctx->mul_mat.kernel_gemm_coopk_q4_k_q8_1_dp4a_c4 ? "built" : "none",
+            backend_ctx->mul_mat.kernel_gemm_coopk_q4_k_q8_1_dp4a_c2 ? "built" : "none");
 
         static const bool use_coopk_bin = [] {
             const char * env = getenv("GGML_OPENCL_COOPK_Q4_K_BIN");
@@ -7876,6 +7910,7 @@ static void ggml_cl_mul_mat_q4_k_f32_adreno_ila(ggml_backend_t backend, const gg
     // CoopK handles with _bin use the bin weight layout (uint-transposed q), with K-major Q8_1 activations (K contiguous).
     if (ne1 >= 2 && ne1 <= 4 &&
         ggml_cl_coopk_dp4a_narrow_on(backend_ctx, dst, backend_ctx->mul_mat.rows_coopk_dp4a_q4_k) &&
+        ggml_cl_q4_k_narrow_ok(backend_ctx) &&
         backend_ctx->mul_mat.kernel_gemm_coopk_q4_k_q8_1_dp4a_bin_c4 != nullptr &&
         ((ne1 <= 2) ? backend_ctx->mul_mat.kernel_gemm_coopk_q4_k_q8_1_dp4a_bin_c2
                     : backend_ctx->mul_mat.kernel_gemm_coopk_q4_k_q8_1_dp4a_bin_c4) != nullptr) {
@@ -8600,6 +8635,7 @@ void ggml_cl_mul_mat_q4_K_f32_adreno(ggml_backend_t backend, const ggml_tensor *
         // CoopK handles without _bin use the same untiled weight layout as gemm_noshuffle_q4_k_f32.
         // Activations use K-major Q8_1 SoA (K contiguous).
         if (ggml_cl_coopk_dp4a_narrow_on(backend_ctx, dst, backend_ctx->mul_mat.rows_coopk_dp4a_q4_k)
+            && ggml_cl_q4_k_narrow_ok(backend_ctx)
             && backend_ctx->mul_mat.kernel_gemm_coopk_q4_k_q8_1_dp4a_c4 != nullptr
             && ((N <= 2) ? backend_ctx->mul_mat.kernel_gemm_coopk_q4_k_q8_1_dp4a_c2
                          : backend_ctx->mul_mat.kernel_gemm_coopk_q4_k_q8_1_dp4a_c4) != nullptr) {
