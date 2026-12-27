@@ -40,8 +40,17 @@ int main() {
     CHECK(npu_hybrid_refusal("lfm3", false).empty());
     CHECK(npu_hybrid_refusal("qwen35", true).empty());
     CHECK(npu_hybrid_refusal(nullptr, true).empty());
+    // HMX mode from the probe: lfm3 runs with HMX in FP16 or 8-bit mode, refused only when it is off.
+    CHECK(npu_hmx_off("off") && npu_hmx_off(nullptr) && !npu_hmx_off("fp16") && !npu_hmx_off("w8a8"));
+    CHECK(npu_hybrid_refusal("lfm3", npu_hmx_off("w8a8")).empty());
+    CHECK(npu_hybrid_refusal("lfm3", npu_hmx_off("off")).find("LFM3") == 0);
+    CHECK(npu_note_for("w8a8", "").find("8-bit") != std::string::npos);
+    CHECK(npu_note_for("fp16", "x").empty());
+    CHECK(npu_note_for("off", "why") == "why");
+    CHECK(npu_note_for("off", nullptr).empty());
 
-    // HMX: by SoC first (deny: no FP16 HMX; allow: measured right), then the VTCM hint for unlisted SoCs.
+    // HMX fallback when the FP16 probe cannot run: by SoC first (deny: no FP16 HMX; allow: measured right),
+    // then the VTCM hint for unlisted SoCs.
     const uint64_t MB = 1024ull * 1024;
     for (const char * soc : {"SM8635", "SM7750", "SM6650"}) {
         for (uint64_t v : {2 * MB, 4 * MB, 8 * MB, 16 * MB}) {

@@ -11,7 +11,8 @@
 //    not the cause) and SM8650 (S24 Ultra); prompt read 11-14x the CPU. HMX on whatever their VTCM.
 //  - any other SoC (or none readable): a hint, not the cause: every part known without FP16 has under 8 MB of
 //    VTCM, so HMX is off under 8 MB until the SoC is measured and listed.
-// Replace this with upstream's FP16 detection once it lands. GGML_HEXAGON_NHMX set by hand wins.
+// Now only the fallback: the FP16 probe (htp_iface_hmx_probe, from #29740) decides wherever it runs, and a SoC
+// without FP16 HMX then uses the W8A8 integer kernels. GGML_HEXAGON_NHMX set by hand wins.
 #define GGML_HEXAGON_HMX_MIN_VTCM (8ull * 1024 * 1024)
 
 static inline int ggml_hexagon_soc_in(const char * soc, const char * const * list) {

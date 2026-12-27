@@ -1082,8 +1082,7 @@ bool llama_rn_context::loadModel(common_params &params_)
             if (refusal.empty()) {
                 for (const auto & dev_info : m->devices) {
                     if (dev_info.dev == nullptr || strncmp(ggml_backend_dev_name(dev_info.dev), "HTP", 3) != 0) continue;
-                    const char * note = ggml_backend_hexagon_note();
-                    refusal = rnllama::npu_hybrid_refusal(arch, note != nullptr && note[0] != '\0');
+                    refusal = rnllama::npu_hybrid_refusal(arch, rnllama::npu_hmx_off(ggml_backend_hexagon_hmx_mode()));
                     if (!refusal.empty()) { refused_from = "hexagon"; break; }
                 }
             }
@@ -1131,7 +1130,7 @@ bool llama_rn_context::loadModel(common_params &params_)
         for (const auto & dev_info : llama_init->model()->devices) {
             const char * name = dev_info.dev ? ggml_backend_dev_name(dev_info.dev) : nullptr;
             if (name && std::strncmp(name, "HTP", 3) == 0) {
-                npu_note = ggml_backend_hexagon_note();
+                npu_note = rnllama::npu_note_for(ggml_backend_hexagon_hmx_mode(), ggml_backend_hexagon_note());
                 if (!npu_note.empty()) LOG_WARNING("loadModel: %s", npu_note.c_str());
                 break;
             }

@@ -42,15 +42,31 @@ inline std::string opencl_hybrid_refusal(const char * desc, const char * arch = 
     return "";
 }
 
-// Why a hybrid model must not run on the NPU (Hexagon HTP), or "" when it may. hmx_off: this SoC's HTP runs
-// without its matrix unit (HVX only; ggml_backend_hexagon_note() is set). LFM3 on the HVX-only path answers the
-// Measure question wrongly on the Nord 5 (SM8635); with HMX on (S23 Ultra SM8550, S24 Ultra SM8650) it is right
-// at all five prompt lengths 459-467.
+// Why a hybrid model must not run on the NPU (Hexagon HTP), or "" when it may. hmx_off: this session's HTP runs
+// without its matrix unit (HVX only; ggml_backend_hexagon_hmx_mode() is "off"). LFM3 on the HVX-only path answers
+// the Measure question wrongly on the Nord 5 (SM8635) and its KL divergence from the CPU is 0.28-0.62; with HMX on,
+// FP16 (S23 Ultra SM8550, S24 Ultra SM8650, right at all five prompt lengths 459-467) or 8-bit W8A8 on a chip
+// whose HMX has no FP16 (razr plus 2024 SM8635: KLD 0.018 Q4_0, 0.020 Q4_K_M), it may run.
 inline std::string npu_hybrid_refusal(const char * arch, bool hmx_off) {
     if (hmx_off && arch != nullptr && std::strcmp(arch, "lfm3") == 0) {
         return "LFM3 on this NPU without its matrix unit (HMX) answers some prompts wrongly, so it runs on the CPU";
     }
     return "";
+}
+
+// What the app shows about the NPU for an HMX mode ("off", "fp16", "w8a8") and the backend's off note.
+inline std::string npu_note_for(const char * hmx_mode, const char * off_note) {
+    if (hmx_mode != nullptr && std::strcmp(hmx_mode, "w8a8") == 0) {
+        return "NPU uses its matrix unit in 8-bit mode (this chip's HMX has no FP16)";
+    }
+    if (hmx_mode == nullptr || std::strcmp(hmx_mode, "off") == 0) {
+        return off_note != nullptr ? off_note : "";
+    }
+    return "";
+}
+
+inline bool npu_hmx_off(const char * hmx_mode) {
+    return hmx_mode == nullptr || std::strcmp(hmx_mode, "off") == 0;
 }
 
 // Whether holdState may keep the chat state on this OpenCL GPU: only where a held restore was seen to
