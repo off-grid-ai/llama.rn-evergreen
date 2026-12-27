@@ -8,17 +8,20 @@
 
 namespace rnllama {
 
-// "QUALCOMM Adreno(TM) 830" -> 830. 0 when the description names no Adreno.
+// "QUALCOMM Adreno(TM) 830" -> 830. 0 when the description names no Adreno. Some drivers put the number only
+// after a later "Adreno" ("QUALCOMM Adreno(TM) (OpenCL 3.0 Adreno(TM) 740)" on the S23 Ultra), so the first
+// "Adreno" followed by a number counts.
 inline int adreno_number(const char * desc) {
     if (desc == nullptr) return 0;
-    const char * p = std::strstr(desc, "Adreno");
-    if (p == nullptr) return 0;
-    p += 6;
-    if (std::strncmp(p, "(TM)", 4) == 0) p += 4;
-    while (*p == ' ') ++p;
-    int n = 0;
-    while (*p >= '0' && *p <= '9') n = n * 10 + (*p++ - '0');
-    return n;
+    for (const char * p = std::strstr(desc, "Adreno"); p != nullptr; p = std::strstr(p, "Adreno")) {
+        p += 6;
+        if (std::strncmp(p, "(TM)", 4) == 0) p += 4;
+        while (*p == ' ') ++p;
+        int n = 0;
+        while (*p >= '0' && *p <= '9') n = n * 10 + (*p++ - '0');
+        if (n != 0) return n;
+    }
+    return 0;
 }
 
 // Why a hybrid or recurrent model (Qwen3.5, Mamba, LFM2) must not run on this OpenCL GPU, or "" when it may.

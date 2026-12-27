@@ -13,6 +13,9 @@ int main() {
     CHECK(adreno_number("QUALCOMM Adreno(TM) 830") == 830);
     CHECK(adreno_number("QUALCOMM Adreno(TM) 735 (OpenCL 3.0 Adreno(TM) 735)") == 735);
     CHECK(adreno_number("Adreno 740") == 740);
+    CHECK(adreno_number("QUALCOMM Adreno(TM) (OpenCL 3.0 Adreno(TM) 740)") == 740);
+    CHECK(adreno_number("QUALCOMM Adreno(TM)") == 0);
+    CHECK(opencl_hybrid_refusal("QUALCOMM Adreno(TM) (OpenCL 3.0 Adreno(TM) 740)", "lfm3") != "");
     CHECK(adreno_number("Mali-G715") == 0);
     CHECK(adreno_number(nullptr) == 0);
 
