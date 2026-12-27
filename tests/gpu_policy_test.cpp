@@ -29,13 +29,15 @@ int main() {
     CHECK(!opencl_hold_allowed("QUALCOMM Adreno(TM) 650", false));
     CHECK(!opencl_hold_allowed("unknown", false));
 
-    // HMX: off by default on Hexagon v73 only (wrong answers there), with a reason; on for v75 and later.
-    CHECK(ggml_hexagon_hmx_default_on(73) == 0);
-    CHECK(std::string(ggml_hexagon_hmx_off_reason(73)).find("HMX") != std::string::npos);
-    CHECK(std::string(ggml_hexagon_hmx_off_reason(73)).find("v73") != std::string::npos);
-    for (int arch : {75, 79, 81, 85}) {
-        CHECK(ggml_hexagon_hmx_default_on(arch) == 1);
-        CHECK(std::string(ggml_hexagon_hmx_off_reason(arch)).empty());
+    // HMX: off by default under 8 MB of VTCM (Nord 5, 4 MB), with a reason; on at 8 MB and up (S23/S24 Ultra).
+    const uint64_t MB = 1024ull * 1024;
+    CHECK(ggml_hexagon_hmx_default_on(4 * MB) == 0);
+    CHECK(std::string(ggml_hexagon_hmx_off_reason(4 * MB)).find("HMX") != std::string::npos);
+    CHECK(std::string(ggml_hexagon_hmx_off_reason(4 * MB)).find("VTCM") != std::string::npos);
+    CHECK(ggml_hexagon_hmx_default_on(8 * MB - 1) == 0);
+    for (uint64_t v : {8 * MB, 16 * MB}) {
+        CHECK(ggml_hexagon_hmx_default_on(v) == 1);
+        CHECK(std::string(ggml_hexagon_hmx_off_reason(v)).empty());
     }
 
     std::printf(failures ? "gpu_policy_test: %d FAILED\n" : "gpu_policy_test: all passed\n", failures);

@@ -88,7 +88,8 @@ int    opt_arch       = 0; // autodetect
 size_t opt_ndev       = 1;
 size_t opt_nhvx       = 0; // use all
 int    opt_nhmx       = 1; // when set, enable HMX; when 0, use HVX only
-static const char * g_hmx_note = ""; // why HMX is off by the per-arch rule (hex-hmx-policy.h), "" when it is not
+static const char * g_hmx_note = ""; // why HMX is off by the VTCM rule (hex-hmx-policy.h), "" when it is not
+static bool g_nhmx_env = false;      // GGML_HEXAGON_NHMX was set by hand: it wins over the rule
 size_t opt_vtcm_size  = 0; // VTCM size override in bytes; 0 = auto-detect
 size_t opt_vmem       = HTP_OP_MAX_VMEM_DEFAULT;  // max available va space for buffer mappings
 int    opt_etm        = 0;
@@ -2459,6 +2460,11 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
                 }
                 this->vtcm_size = opt_vtcm_size;
             }
+            if (!g_nhmx_env && this->n_hmx > 0 && !ggml_hexagon_hmx_default_on(this->vtcm_size)) {
+                this->n_hmx = 0;
+                g_hmx_note  = ggml_hexagon_hmx_off_reason(this->vtcm_size);
+                GGML_LOG_WARN("ggml-hex: %s %s (GGML_HEXAGON_NHMX=1 turns it back on)\n", this->c_name(), g_hmx_note);
+            }
             GGML_LOG_INFO("ggml-hex: %s hwinfo: threads %u, hvx %u, hmx %u, vtcm %llu MB\n",
                           this->c_name(), this->n_threads, this->n_hvx, this->n_hmx,
                           (unsigned long long)(this->vtcm_size / (1024 * 1024)));
@@ -2543,7 +2549,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
     this->op_batch = new ggml_hexagon_opbatch(this, opt_opbatch, this->max_vmem);
 
     // Start dspqueue/opbatch processing
-    err = htp_iface_start(this->handle, this->session_id, this->queue_id, this->n_hvx, opt_nhmx, opt_vtcm_size, this->max_vmem,
+    err = htp_iface_start(this->handle, this->session_id, this->queue_id, this->n_hvx, this->n_hmx ? opt_nhmx : 0, opt_vtcm_size, this->max_vmem,
                           (uint32_t) opt_power_mode);
     if (err != 0) {
         GGML_LOG_ERROR("ggml-hex: %s failed to start session: 0x%08x\n", this->c_name(), (unsigned) err);
@@ -3839,11 +3845,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
     }
     opt_nhvx      = str_nhvx     ? strtoul(str_nhvx, NULL, 0)             : opt_nhvx;
     opt_nhmx      = str_nhmx     ? atoi(str_nhmx)                         : opt_nhmx;
-    if (!str_nhmx && opt_nhmx != 0 && !ggml_hexagon_hmx_default_on(opt_arch)) {
-        opt_nhmx   = 0;
-        g_hmx_note = ggml_hexagon_hmx_off_reason(opt_arch);
-        GGML_LOG_WARN("ggml-hex: %s (GGML_HEXAGON_NHMX=1 turns it back on)\n", g_hmx_note);
-    }
+    g_nhmx_env    = str_nhmx != nullptr;
     opt_vtcm_size = str_vtcm_size ? parse_size(str_vtcm_size)                 : opt_vtcm_size;
     opt_mm_select = str_mm_select ? atoi(str_mm_select)                   : opt_mm_select;
     opt_mm_fwht   = str_mm_fwht   ? atoi(str_mm_fwht)                     : opt_mm_fwht;

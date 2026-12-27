@@ -869,7 +869,7 @@ export type NativeLlamaContext = {
   reasonNoGPU: string
   /** The GPU backend that was asked for and refused ("opencl" or "vulkan"), set when the model runs on the CPU instead. */
   gpuFallbackFrom?: string
-  /** Set when the model runs on the NPU with part of it turned off, with why (e.g. HMX off on Hexagon v73). */
+  /** Set when the model runs on the NPU with part of it turned off, with why (e.g. HMX off on a chip with too little VTCM). */
   npuNote?: string
   systemInfo: string
 }
