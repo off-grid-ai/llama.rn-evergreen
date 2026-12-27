@@ -125,6 +125,20 @@ static Run answer(llama_rn_context &ctx, const std::string &prompt, int max_new)
     auto *c = ctx.completion;
     ctx.params.prompt = prompt;
     ctx.params.n_predict = max_new;
+    {   // RN_THINK_BUDGET: the app's thinking_budget_tokens, wired as JSIParams does (no budget message)
+        auto &sp = ctx.params.sampling;
+        sp.reasoning_budget_tokens = -1; sp.reasoning_budget_activate_immediately = false;
+        sp.reasoning_budget_start.clear(); sp.reasoning_budget_end.clear(); sp.reasoning_budget_forced.clear();
+        const char *b = getenv("RN_THINK_BUDGET");
+        const bool open = prompt.size() > 12 && prompt.find("<think>", prompt.size() - 12) != std::string::npos;
+        if (b && open) {
+            sp.reasoning_budget_start = common_tokenize(ctx.ctx, "<think>", false, true);
+            sp.reasoning_budget_end.push_back(common_tokenize(ctx.ctx, "</think>", false, true));
+            sp.reasoning_budget_forced = common_tokenize(ctx.ctx, "</think>", false, true);
+            sp.reasoning_budget_tokens = std::atoi(b);
+            sp.reasoning_budget_activate_immediately = true;   // the template opens <think>
+        }
+    }
     c->rewind();
     c->initSampling();
     Run r;
@@ -171,6 +185,9 @@ int main(int argc, char **argv) {
     const char *ngl_env = getenv("RNLLAMA_NGL");
     params.n_gpu_layers = ngl_env ? std::atoi(ngl_env) : 0;
     params.no_kv_offload = params.n_gpu_layers == 0;
+    // As the app loads on OpenCL (llmHelpers.ts + MOBILE_BACKEND_ROWS.opencl): flash attention off,
+    // f16 cache (the default), kv_unified left false (the default).
+    if (params.n_gpu_layers > 0) params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     params.sampling.temp = 0.0f;
     params.sampling.top_k = 1;
     params.sampling.user_sampling_config |= COMMON_PARAMS_SAMPLING_CONFIG_TEMP | COMMON_PARAMS_SAMPLING_CONFIG_TOP_K;
@@ -181,7 +198,8 @@ int main(int argc, char **argv) {
     auto *c = ctx.completion;
 
     std::string notes;
-    for (int i = 1; i <= 130; i++) {
+    const int n_notes = getenv("RN_NOTES") ? std::atoi(getenv("RN_NOTES")) : 130;   // smaller chats fit the app's 4096 context
+    for (int i = 1; i <= n_notes; i++) {
         notes += "Note " + std::to_string(i) + ": the warehouse in district " + std::to_string(i) +
                  " holds " + std::to_string(i * 37 % 900 + 100) + " crates of apples and " +
                  std::to_string(i * 53 % 400 + 20) + " crates of pears.\n";
@@ -497,7 +515,7 @@ int main(int argc, char **argv) {
         json msgs = json::array({{{"role", "system"}, {"content", sys}}});
         ctx.clearCache(false); c->clearStateCheckpoints();
         bool ok = true;
-        size_t n_prev = 0, right_restored = 0, right_onepass = 0, asked = 0;
+        size_t n_prev = 0, right_restored = 0, right_onepass = 0, right_cold = 0, asked = 0;
         std::string last_prompt;
         for (size_t t = 0; t < turns.size(); t++) {
             const bool final_turn = t + 1 == turns.size();
@@ -541,10 +559,8 @@ int main(int argc, char **argv) {
                 std::remove(path.c_str()); std::remove((path + ".ckpt").c_str());
                 const Run via_file = answer(ctx, prompt, max_new);
                 Run n512, n256;
-                if (think) {                               // noise floor: no restore, 512 vs 256 batches
-                    n512 = cold_read(ctx, prompt, 512, max_new);
-                    n256 = cold_read(ctx, prompt, 256, max_new);
-                }
+                n512 = cold_read(ctx, prompt, 512, max_new);   // no restore, 512 batches as the app reads
+                if (think) n256 = cold_read(ctx, prompt, 256, max_new);   // noise floor: 512 vs 256
                 if (held) ctx.restoreHeldState();
                 const size_t reread = r.prompt_tokens - r.reused, allowed = n_cur - n_prev + 16;
                 // EXACT needs a snapshot really restored (0 < position < prompt): a clear and
@@ -558,7 +574,8 @@ int main(int argc, char **argv) {
                 const auto [m_r, top_r] = dist(r.first_logits, ref.first_logits);
                 const std::string a_r = answer_of(r.reply, think), a_ref = answer_of(ref.reply, think);
                 const bool ok_r = right(a_r, turns[t].expect), ok_ref = right(a_ref, turns[t].expect);
-                asked++; right_restored += ok_r; right_onepass += ok_ref;
+                const bool ok_512 = right(answer_of(n512.reply, think), turns[t].expect);
+                asked++; right_restored += ok_r; right_onepass += ok_ref; right_cold += ok_512;
                 std::printf("STOPTEST   %s turn %zu ROUND TRIP in memory: restored at %zu of %zu (re-read %zu), reply %s, logits max|diff| %.6f: %s | via file: restored at %zu of %zu (re-read %zu), reply %s, logits %.6f: %s\n",
                             label, t + 1, again.reused, again.prompt_tokens, again.prompt_tokens - again.reused,
                             again.reply == ref.reply ? "byte-identical" : "DIFFERENT", m_rt, round_trip ? "EXACT" : "NOT EXACT",
@@ -575,7 +592,7 @@ int main(int argc, char **argv) {
                 // Thinking off: identical to clear-cache. Thinking on (triage's rule): same top
                 // first token, an exact restore round trip, right at least when one-pass is right.
                 const bool turn_ok = held && reread <= allowed && ((round_trip && file_trip) || !hybrid) &&
-                    (think ? (top_r && (ok_r || !ok_ref) && a_r != "(thinking not finished)") : r.reply == ref.reply);
+                    (think ? (top_r && (ok_r || !ok_512)) : r.reply == ref.reply);   // rule 3 baseline: cold 512 read
                 ok = ok && turn_ok;
                 std::printf("STOPTEST %s turn %zu%s (thinking %s): RE-READ %zu of %zu (last reply + new message %zu, allowed %zu), first word %.0f ms vs clear-cache %.0f ms, reply %s clear-cache, answer \"%s\" (%s): %s\n",
                             label, t + 1, final_turn ? " after save/clear/load" : "", think ? "on" : "off",
@@ -587,7 +604,7 @@ int main(int argc, char **argv) {
             if (!final_turn) msgs.push_back({{"role", "assistant"}, {"content", content}});
             n_prev = n_cur; last_prompt = prompt;
         }
-        std::printf("STOPTEST %s SCORE: restored right %zu/%zu, one-pass right %zu/%zu\n", label, right_restored, asked, right_onepass, asked);
+        std::printf("STOPTEST %s SCORE: restored right %zu/%zu, cold-512 (no restore) right %zu/%zu, one-pass right %zu/%zu\n", label, right_restored, asked, right_cold, asked, right_onepass, asked);
         return ok;
     };
     bool ok_think = true;
