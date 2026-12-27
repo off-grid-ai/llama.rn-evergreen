@@ -72,6 +72,23 @@ int main() {
         CHECK(std::string(ggml_hexagon_hmx_off_reason(soc, 16 * MB)).empty());
     }
 
+    // FP16 decision: forced wins; probe no is trusted; probe yes on a deny-listed SoC is overruled; no probe: lists.
+    {
+        int dis = 0;
+        CHECK(ggml_hexagon_hmx_fp16_decide("SM8635", 1, 1, -1, &dis) == 0 && dis == 1);
+        CHECK(ggml_hexagon_hmx_fp16_decide("SM8650", 1, 0, -1, &dis) == 0 && dis == 0);
+        CHECK(ggml_hexagon_hmx_fp16_decide("SM8650", 1, 1, -1, &dis) == 1 && dis == 0);
+        CHECK(ggml_hexagon_hmx_fp16_decide("SM8750", 1, 1, -1, &dis) == 1);
+        CHECK(ggml_hexagon_hmx_fp16_decide("SM8750", 1, 0, -1, &dis) == 0);
+        CHECK(ggml_hexagon_hmx_fp16_decide("SM8550", 0, 0, -1, &dis) == 1);
+        CHECK(ggml_hexagon_hmx_fp16_decide("SM8635", 0, 0, -1, &dis) == 0);
+        CHECK(ggml_hexagon_hmx_fp16_decide("SM8750", 0, 0, -1, &dis) == 0);
+        CHECK(ggml_hexagon_hmx_fp16_decide((const char *) nullptr, 0, 0, -1, &dis) == 0);
+        CHECK(ggml_hexagon_hmx_fp16_decide("SM8635", 1, 1, 1, &dis) == 1 && dis == 0);
+        CHECK(ggml_hexagon_hmx_fp16_decide("SM8650", 1, 1, 0, &dis) == 0);
+        CHECK(ggml_hexagon_hmx_fp16_decide("SM8635", 1, 0, 1, nullptr) == 1);
+    }
+
     std::printf(failures ? "gpu_policy_test: %d FAILED\n" : "gpu_policy_test: all passed\n", failures);
     return failures ? 1 : 0;
 }

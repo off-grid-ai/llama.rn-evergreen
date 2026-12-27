@@ -343,6 +343,7 @@ struct ggml_hexagon_session {
     bool         hmx_policy_on     = true;  // hex-hmx-policy.h verdict, used only when the probe cannot run
     const char * hmx_policy_reason = "";
     const char * hmx_mode          = "off"; // "off", "fp16" or "w8a8"
+    char         soc_model[PROP_VALUE_MAX] = "";  // ro.soc.model, "" when unknown
     uint64_t vtcm_size   = 0;
     size_t   max_vmem    = 0;
     uint32_t fence_seq   = 0;
@@ -2479,6 +2480,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
             // HMX stays on here: the FP16 probe after the session starts decides; the SoC lists are its fallback.
             this->hmx_policy_on     = ggml_hexagon_hmx_default_on(soc, this->vtcm_size) != 0;
             this->hmx_policy_reason = ggml_hexagon_hmx_off_reason(soc, this->vtcm_size);
+            snprintf(this->soc_model, sizeof(this->soc_model), "%s", soc);
             GGML_LOG_INFO("ggml-hex: %s hwinfo: threads %u, hvx %u, hmx %u, vtcm %llu MB\n",
                           this->c_name(), this->n_threads, this->n_hvx, this->n_hmx,
                           (unsigned long long)(this->vtcm_size / (1024 * 1024)));
@@ -2579,7 +2581,12 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
         uint32_t fp16 = 1;
         const int perr = htp_iface_hmx_probe(this->handle, opt_hmx_fp16, &fp16);
         if (perr == 0) {
-            this->hmx_fp16 = opt_hmx_fp16 >= 0 ? (opt_hmx_fp16 != 0) : (fp16 != 0);
+            int disagree = 0;
+            this->hmx_fp16 = ggml_hexagon_hmx_fp16_decide(this->soc_model, 1, fp16 != 0, opt_hmx_fp16, &disagree) != 0;
+            if (disagree) {
+                GGML_LOG_WARN("ggml-hex: %s HMX probe says FP16 but %s is known to have no FP16 HMX: using W8A8 integer HMX\n",
+                              this->c_name(), this->soc_model);
+            }
             GGML_LOG_INFO("ggml-hex: %s HMX FP16: %s\n", this->c_name(), this->hmx_fp16 ? "yes" : "no");
             if (!this->hmx_fp16 && opt_mm_select < 3 && !g_nhmx_env) {
                 this->n_hmx = 0;
@@ -2590,6 +2597,12 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
             g_hmx_note  = this->hmx_policy_reason;
             GGML_LOG_WARN("ggml-hex: %s HMX probe unavailable (0x%x); %s (GGML_HEXAGON_NHMX=1 turns it back on)\n",
                           this->c_name(), (unsigned) perr, g_hmx_note);
+        } else {
+            // Probe unavailable but HMX stays on (allow-listed SoC, VTCM hint, or NHMX by hand): FP16 only where listed
+            // or forced; else W8A8 integer HMX, which is right on every HMX.
+            this->hmx_fp16 = ggml_hexagon_hmx_fp16_decide(this->soc_model, 0, 0, opt_hmx_fp16, nullptr) != 0;
+            GGML_LOG_WARN("ggml-hex: %s HMX probe unavailable (0x%x); HMX FP16 by SoC list: %s\n", this->c_name(),
+                          (unsigned) perr, this->hmx_fp16 ? "yes" : "no");
         }
     }
     this->hmx_mode = this->n_hmx == 0 || opt_mm_select < 2 ? "off" : (this->hmx_fp16 ? "fp16" : "w8a8");

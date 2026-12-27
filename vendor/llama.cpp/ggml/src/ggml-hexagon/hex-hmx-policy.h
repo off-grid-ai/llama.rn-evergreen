@@ -46,3 +46,20 @@ static inline const char * ggml_hexagon_hmx_off_reason(const char * soc, uint64_
                ? "NPU runs without its matrix unit (HMX) on this chip: its HMX has no FP16 mode and answers wrongly with it"
                : "NPU runs without its matrix unit (HMX) on this chip: it is not yet measured, and under 8 MB of VTCM it may lack the FP16 mode it needs";
 }
+
+// Whether this session's HMX uses FP16, from the FP16 probe and the SoC lists. forced: GGML_HEXAGON_HMX_FP16 set by
+// hand (-1 when not set) always wins. A probe "no" is trusted (FP16 kernels would give garbage). A probe "yes" on a
+// SoC known to lack FP16 HMX is overruled (*disagree set), since a wrong yes there means garbage. When the probe
+// could not run, the lists decide: FP16 only on an allow-listed SoC, otherwise W8A8 integer HMX.
+static inline int ggml_hexagon_hmx_fp16_decide(const char * soc, int probe_ok, int probe_fp16, int forced, int * disagree) {
+    if (disagree) *disagree = 0;
+    if (forced >= 0) return forced != 0;
+    if (probe_ok) {
+        if (probe_fp16 && ggml_hexagon_hmx_no_fp16_soc(soc)) {
+            if (disagree) *disagree = 1;
+            return 0;
+        }
+        return probe_fp16 != 0;
+    }
+    return ggml_hexagon_hmx_fp16_soc(soc);
+}
