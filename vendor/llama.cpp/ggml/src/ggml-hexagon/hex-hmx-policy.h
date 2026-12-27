@@ -1,18 +1,47 @@
 #pragma once
 #include <stdint.h>
+#include <string.h>
 // Whether a Hexagon session uses its HMX matrix unit by default, and why not where it is off.
-// The cause: some v73 SoCs have an HMX without FP16, and the FP16 HMX kernels return garbage there (upstream issue
-// #29473; draft fix #29740 probes for FP16 and adds integer HMX). Seen on SM7750 (4 MB VTCM), SM6650 (2 MB) and the
-// Nord 5's SM8635 (4 MB: Qwen3.5 0.8B and LFM3 VL 2B Q4_K_M garbage, in b12973 and this engine; HVX only is right).
-// There is no query for FP16 HMX yet, so the rule keys on what every such part shares: under 8 MB of VTCM. 8 MB parts
-// are right with HMX and much the fastest: S23 Ultra (SM8550, v73) and S24 Ultra (SM8650, v75), prompt read 11-14x
-// the CPU. Replace this with upstream's FP16 detection once it lands. GGML_HEXAGON_NHMX set by hand wins.
+// The cause: some SoCs have an HMX without FP16, and the FP16 HMX kernels return garbage there (upstream issue
+// #29473; draft fix #29740 probes for FP16 and adds integer HMX). The rule keys on the SoC (ro.soc.model), since
+// there is no FP16 query yet:
+//  - deny: SoCs whose HMX has no FP16: SM8635 (Nord 5: Qwen3.5 0.8B and LFM3 VL 2B garbage, HVX only right),
+//    SM7750 and SM6650 (#29473). HMX off whatever their VTCM.
+//  - allow: SoCs measured right with HMX on: SM8550 (S23 Ultra, right also with VTCM capped at 4 MB, so VTCM is
+//    not the cause) and SM8650 (S24 Ultra); prompt read 11-14x the CPU. HMX on whatever their VTCM.
+//  - any other SoC (or none readable): a hint, not the cause: every part known without FP16 has under 8 MB of
+//    VTCM, so HMX is off under 8 MB until the SoC is measured and listed.
+// Replace this with upstream's FP16 detection once it lands. GGML_HEXAGON_NHMX set by hand wins.
 #define GGML_HEXAGON_HMX_MIN_VTCM (8ull * 1024 * 1024)
 
-static inline int ggml_hexagon_hmx_default_on(uint64_t vtcm_bytes) { return vtcm_bytes >= GGML_HEXAGON_HMX_MIN_VTCM; }
+static inline int ggml_hexagon_soc_in(const char * soc, const char * const * list) {
+    if (soc == NULL || soc[0] == '\0') return 0;
+    for (; *list != NULL; ++list) {
+        if (strcmp(soc, *list) == 0) return 1;
+    }
+    return 0;
+}
 
-static inline const char * ggml_hexagon_hmx_off_reason(uint64_t vtcm_bytes) {
-    return ggml_hexagon_hmx_default_on(vtcm_bytes)
-               ? ""
-               : "NPU runs without its matrix unit (HMX) on this chip: its HMX has no FP16 mode (under 8 MB of VTCM) and answers wrongly with it";
+static inline int ggml_hexagon_hmx_no_fp16_soc(const char * soc) {
+    static const char * const deny[] = { "SM8635", "SM7750", "SM6650", NULL };
+    return ggml_hexagon_soc_in(soc, deny);
+}
+
+static inline int ggml_hexagon_hmx_fp16_soc(const char * soc) {
+    static const char * const allow[] = { "SM8550", "SM8650", NULL };
+    return ggml_hexagon_soc_in(soc, allow);
+}
+
+// soc: the SoC model ("SM8635"), or NULL/"" when unknown.
+static inline int ggml_hexagon_hmx_default_on(const char * soc, uint64_t vtcm_bytes) {
+    if (ggml_hexagon_hmx_no_fp16_soc(soc)) return 0;
+    if (ggml_hexagon_hmx_fp16_soc(soc)) return 1;
+    return vtcm_bytes >= GGML_HEXAGON_HMX_MIN_VTCM;
+}
+
+static inline const char * ggml_hexagon_hmx_off_reason(const char * soc, uint64_t vtcm_bytes) {
+    if (ggml_hexagon_hmx_default_on(soc, vtcm_bytes)) return "";
+    return ggml_hexagon_hmx_no_fp16_soc(soc)
+               ? "NPU runs without its matrix unit (HMX) on this chip: its HMX has no FP16 mode and answers wrongly with it"
+               : "NPU runs without its matrix unit (HMX) on this chip: it is not yet measured, and under 8 MB of VTCM it may lack the FP16 mode it needs";
 }

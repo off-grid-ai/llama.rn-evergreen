@@ -65,6 +65,11 @@
 #include "htp-fusion.h"
 #include "htp-lower.h"
 #include "hex-hmx-policy.h"
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#else
+#define PROP_VALUE_MAX 92
+#endif
 
 using intvec  = std::vector<int>;
 using uintvec = std::vector<unsigned int>;
@@ -2460,9 +2465,13 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
                 }
                 this->vtcm_size = opt_vtcm_size;
             }
-            if (!g_nhmx_env && this->n_hmx > 0 && !ggml_hexagon_hmx_default_on(this->vtcm_size)) {
+            char soc[PROP_VALUE_MAX] = "";
+#if defined(__ANDROID__)
+            __system_property_get("ro.soc.model", soc);
+#endif
+            if (!g_nhmx_env && this->n_hmx > 0 && !ggml_hexagon_hmx_default_on(soc, this->vtcm_size)) {
                 this->n_hmx = 0;
-                g_hmx_note  = ggml_hexagon_hmx_off_reason(this->vtcm_size);
+                g_hmx_note  = ggml_hexagon_hmx_off_reason(soc, this->vtcm_size);
                 GGML_LOG_WARN("ggml-hex: %s %s (GGML_HEXAGON_NHMX=1 turns it back on)\n", this->c_name(), g_hmx_note);
             }
             GGML_LOG_INFO("ggml-hex: %s hwinfo: threads %u, hvx %u, hmx %u, vtcm %llu MB\n",

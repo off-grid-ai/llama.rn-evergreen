@@ -35,15 +35,26 @@ int main() {
     CHECK(!opencl_hold_allowed("QUALCOMM Adreno(TM) 650", false));
     CHECK(!opencl_hold_allowed("unknown", false));
 
-    // HMX: off by default under 8 MB of VTCM (Nord 5, 4 MB), with a reason; on at 8 MB and up (S23/S24 Ultra).
+    // HMX: by SoC first (deny: no FP16 HMX; allow: measured right), then the VTCM hint for unlisted SoCs.
     const uint64_t MB = 1024ull * 1024;
-    CHECK(ggml_hexagon_hmx_default_on(4 * MB) == 0);
-    CHECK(std::string(ggml_hexagon_hmx_off_reason(4 * MB)).find("HMX") != std::string::npos);
-    CHECK(std::string(ggml_hexagon_hmx_off_reason(4 * MB)).find("VTCM") != std::string::npos);
-    CHECK(ggml_hexagon_hmx_default_on(8 * MB - 1) == 0);
-    for (uint64_t v : {8 * MB, 16 * MB}) {
-        CHECK(ggml_hexagon_hmx_default_on(v) == 1);
-        CHECK(std::string(ggml_hexagon_hmx_off_reason(v)).empty());
+    for (const char * soc : {"SM8635", "SM7750", "SM6650"}) {
+        for (uint64_t v : {2 * MB, 4 * MB, 8 * MB, 16 * MB}) {
+            CHECK(ggml_hexagon_hmx_default_on(soc, v) == 0);
+            CHECK(std::string(ggml_hexagon_hmx_off_reason(soc, v)).find("no FP16") != std::string::npos);
+        }
+    }
+    for (const char * soc : {"SM8550", "SM8650"}) {
+        for (uint64_t v : {4 * MB, 8 * MB}) {
+            CHECK(ggml_hexagon_hmx_default_on(soc, v) == 1);
+            CHECK(std::string(ggml_hexagon_hmx_off_reason(soc, v)).empty());
+        }
+    }
+    for (const char * soc : {"SM8750", "", (const char *) nullptr}) {
+        CHECK(ggml_hexagon_hmx_default_on(soc, 4 * MB) == 0);
+        CHECK(ggml_hexagon_hmx_default_on(soc, 8 * MB - 1) == 0);
+        CHECK(std::string(ggml_hexagon_hmx_off_reason(soc, 4 * MB)).find("VTCM") != std::string::npos);
+        CHECK(ggml_hexagon_hmx_default_on(soc, 8 * MB) == 1);
+        CHECK(std::string(ggml_hexagon_hmx_off_reason(soc, 16 * MB)).empty());
     }
 
     std::printf(failures ? "gpu_policy_test: %d FAILED\n" : "gpu_policy_test: all passed\n", failures);
