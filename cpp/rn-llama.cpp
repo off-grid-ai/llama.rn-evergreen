@@ -1070,9 +1070,11 @@ bool llama_rn_context::loadModel(common_params &params_)
         const llama_model * m = llama_init->model();
         if (llama_model_is_recurrent(m) || llama_model_is_hybrid(m)) {
             std::string refusal;
+            char arch[64] = "";
+            llama_model_meta_val_str(m, "general.architecture", arch, sizeof(arch));
             for (const auto & dev_info : m->devices) {
                 if (dev_info.dev == nullptr || strncmp(ggml_backend_dev_name(dev_info.dev), "GPUOpenCL", 9) != 0) continue;
-                refusal = rnllama::opencl_hybrid_refusal(ggml_backend_dev_description(dev_info.dev));
+                refusal = rnllama::opencl_hybrid_refusal(ggml_backend_dev_description(dev_info.dev), arch);
                 if (!refusal.empty()) break;
             }
             if (!refusal.empty() && allow_opencl_hold) {

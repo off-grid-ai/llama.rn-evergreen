@@ -20,6 +20,12 @@ int main() {
     CHECK(opencl_hybrid_refusal("QUALCOMM Adreno(TM) 830").find("adreno 830 hybrid decode bug") == 0);
     CHECK(opencl_hybrid_refusal("QUALCOMM Adreno(TM) 750").empty());
     CHECK(opencl_hybrid_refusal("QUALCOMM Adreno(TM) 735").empty());
+    CHECK(opencl_hybrid_refusal("QUALCOMM Adreno(TM) 735", "lfm3").find("LFM3") == 0);
+    CHECK(opencl_hybrid_refusal("QUALCOMM Adreno(TM) 750", "lfm3").find("LFM3") == 0);
+    CHECK(opencl_hybrid_refusal("QUALCOMM Adreno(TM) 830", "lfm3").find("LFM3") == 0);
+    CHECK(opencl_hybrid_refusal("QUALCOMM Adreno(TM) 735", "qwen35").empty());
+    CHECK(opencl_hybrid_refusal("QUALCOMM Adreno(TM) 735", "lfm2").empty());
+    CHECK(opencl_hybrid_refusal("Some other OpenCL GPU", "lfm3").empty());
 
     // Hold: proven GPUs only.
     CHECK(opencl_hold_allowed("QUALCOMM Adreno(TM) 735", true));

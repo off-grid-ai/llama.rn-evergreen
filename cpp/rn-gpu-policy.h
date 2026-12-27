@@ -22,11 +22,18 @@ inline int adreno_number(const char * desc) {
 }
 
 // Why a hybrid or recurrent model (Qwen3.5, Mamba, LFM2) must not run on this OpenCL GPU, or "" when it may.
+// arch is the model's general.architecture ("lfm3"), or nullptr.
+// LFM3 (any Adreno): LFM3-VL-2B Q4_K_M answers a ~460-token question wrongly on the Nord 5's Adreno 735
+// at 2 of 5 prompt lengths (459, 461 tokens) where the CPU, Qwen3.5 and Llama are right; the faulty op is
+// not found yet, and Test Lab's one-prompt pass on 740/750 does not clear it.
 // Adreno 830: Qwen3.5 0.8B answers "!!!!" whenever decode continues on a filled cache (a held restore, a
 // loaded session, the next turn); only a read from token 0 is right. Llama on the same phone is right,
 // and Adreno 735 and 750 are right for both.
-inline std::string opencl_hybrid_refusal(const char * desc) {
+inline std::string opencl_hybrid_refusal(const char * desc, const char * arch = nullptr) {
     const int gen = adreno_number(desc);
+    if (gen != 0 && arch != nullptr && std::strcmp(arch, "lfm3") == 0) {
+        return "LFM3 on this GPU answers some prompts wrongly, so it runs on the CPU";
+    }
     if (gen == 830) {
         return "adreno 830 hybrid decode bug: this model answers wrongly on the GPU, so it runs on the CPU";
     }
