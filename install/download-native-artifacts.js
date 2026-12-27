@@ -2,14 +2,11 @@
 
 const crypto = require('crypto')
 const fs = require('fs')
-const http = require('http')
-const https = require('https')
 const os = require('os')
 const path = require('path')
 const { spawnSync } = require('child_process')
-const { pipeline } = require('stream/promises')
+const { downloadWithRetries } = require('./download')
 
-const MAX_REDIRECTS = 5
 const packageRoot = path.resolve(__dirname, '..')
 const packageJson = JSON.parse(
   fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'),
@@ -120,71 +117,6 @@ function reconcileInstalledMarker(artifact) {
     .forEach((markerPath) => removeIfExists(markerPath))
 }
 
-function getTransport(url) {
-  return new URL(url).protocol === 'http:' ? http : https
-}
-
-function request(url, redirectCount = 0) {
-  return new Promise((resolve, reject) => {
-    const transport = getTransport(url)
-
-    const req = transport.get(
-      url,
-      {
-        headers: {
-          'User-Agent': 'llama.rn postinstall',
-        },
-      },
-      (response) => {
-        const { statusCode = 0, headers } = response
-
-        if (
-          statusCode >= 300 &&
-          statusCode < 400 &&
-          headers.location
-        ) {
-          if (redirectCount >= MAX_REDIRECTS) {
-            response.resume()
-            reject(new Error(`Too many redirects while downloading ${url}`))
-            return
-          }
-
-          response.resume()
-          resolve(
-            request(new URL(headers.location, url).toString(), redirectCount + 1),
-          )
-          return
-        }
-
-        if (statusCode !== 200) {
-          response.resume()
-          reject(
-            new Error(`Download failed for ${url} with status code ${statusCode}`),
-          )
-          return
-        }
-
-        resolve(response)
-      },
-    )
-
-    req.on('error', reject)
-  })
-}
-
-async function downloadArchive(url, outputPath) {
-  const response = await request(url)
-  const hash = crypto.createHash('sha256')
-  const output = fs.createWriteStream(outputPath)
-
-  response.on('data', (chunk) => {
-    hash.update(chunk)
-  })
-
-  await pipeline(response, output)
-  return hash.digest('hex')
-}
-
 function extractArchive(archivePath) {
   const result = spawnSync('tar', ['-xzf', archivePath, '-C', packageRoot], {
     stdio: 'inherit',
@@ -221,7 +153,8 @@ async function fetchVerifiedArchive(artifact) {
     const url = `${baseUrl}/${artifact.assetName}`
     try {
       console.log(`llama.rn: downloading ${url}`)
-      const checksum = await downloadArchive(url, partialPath)
+      await downloadWithRetries(url, partialPath, { log: (line) => console.log(line) })
+      const checksum = sha256File(partialPath)
       if (checksum !== artifact.sha256) {
         throw new Error(`SHA-256 mismatch: expected ${artifact.sha256}, received ${checksum}`)
       }
