@@ -163,7 +163,7 @@ int main(int argc, char **argv) {
     llama_rn_context ctx;
     common_params params;
     params.model.path = model;
-    params.n_ctx = 8192;
+    params.n_ctx = getenv("RN_NCTX") ? atoi(getenv("RN_NCTX")) : 8192;
     params.n_batch = 512;   // as the app sets them (llmHelpers.ts: n_batch == n_ubatch)
     params.n_ubatch = 512;
     params.cpuparams.n_threads = threads;
@@ -516,7 +516,8 @@ int main(int argc, char **argv) {
                             c->state_checkpoints.empty() ? (size_t) 0 : c->state_checkpoints.back().n_tokens());
                 std::remove(path.c_str()); std::remove((path + ".ckpt").c_str());
             }
-            const int max_new = think ? 2048 : 64;         // every reply finishes
+            static const int think_cap = getenv("RN_THINK_CAP") ? atoi(getenv("RN_THINK_CAP")) : 2048;
+            const int max_new = think ? think_cap : 64;    // every reply finishes
             const Run r = answer(ctx, prompt, max_new);    // the chat as the app runs it (restored)
             std::string content = content_only(r.reply);
             if (think && r.reply.find("</think>") == std::string::npos) content = "I am not sure.";
