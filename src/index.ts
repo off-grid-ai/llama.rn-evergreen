@@ -430,6 +430,9 @@ export class LlamaContext {
   /** "opencl" or "vulkan" when the GPU asked for was refused and the model runs on the CPU (see reasonNoGPU). */
   gpuFallbackFrom: string = ''
 
+  /** Why the NPU runs with part of it turned off on this phone (e.g. HMX off on Hexagon v73); '' when it is not. */
+  npuNote: string = ''
+
   devices: NativeLlamaContext['devices']
 
   model: NativeLlamaContext['model']
@@ -752,6 +755,7 @@ export class LlamaContext {
     devices,
     reasonNoGPU,
     gpuFallbackFrom,
+    npuNote,
     model,
     androidLib,
     systemInfo,
@@ -761,6 +765,7 @@ export class LlamaContext {
     this.devices = devices
     this.reasonNoGPU = reasonNoGPU
     this.gpuFallbackFrom = gpuFallbackFrom ?? ''
+    this.npuNote = npuNote ?? ''
     this.model = model
     this.androidLib = androidLib
     this.systemInfo = systemInfo
@@ -1694,6 +1699,7 @@ export async function initLlama(
     devices: usedDevices,
     reasonNoGPU,
     gpuFallbackFrom,
+    npuNote,
     model: modelDetails,
     androidLib,
     systemInfo,
@@ -1720,6 +1726,7 @@ export async function initLlama(
     devices: usedDevices,
     reasonNoGPU,
     gpuFallbackFrom,
+    npuNote,
     model: modelDetails,
     androidLib,
     systemInfo,

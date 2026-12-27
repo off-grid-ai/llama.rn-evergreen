@@ -1,5 +1,8 @@
 #include "rn-llama.h"
 #include "rn-gpu-policy.h"
+#if defined(GGML_USE_HEXAGON)
+#include "ggml-hexagon.h"
+#endif
 #include "ggml-cpu.h"
 #include "rn-tts.h"
 #include "rn-mtmd.hpp"
@@ -1109,6 +1112,19 @@ bool llama_rn_context::loadModel(common_params &params_)
         }
     }
 
+    npu_note.clear();
+#if defined(GGML_USE_HEXAGON)
+    if (llama_init && llama_init->model() != nullptr) {
+        for (const auto & dev_info : llama_init->model()->devices) {
+            const char * name = dev_info.dev ? ggml_backend_dev_name(dev_info.dev) : nullptr;
+            if (name && std::strncmp(name, "HTP", 3) == 0) {
+                npu_note = ggml_backend_hexagon_note();
+                if (!npu_note.empty()) LOG_WARNING("loadModel: %s", npu_note.c_str());
+                break;
+            }
+        }
+    }
+#endif
     // Load the draft file for every type that drafts with a model: a draft head (MTP, EAGLE-3,
     // the DFlash family) or a standalone draft model.
     if (params.speculative.has_dft() && speculative_uses_draft_context(params.speculative)) {

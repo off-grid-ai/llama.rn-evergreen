@@ -108,7 +108,7 @@ endfunction()
 
 # Which Adreno GPUs run hybrid models and hold chat state on OpenCL (no model, no phone)
 add_executable(gpu_policy_test gpu_policy_test.cpp)
-target_include_directories(gpu_policy_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../cpp)
+target_include_directories(gpu_policy_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../cpp ${CMAKE_CURRENT_SOURCE_DIR}/../vendor/llama.cpp/ggml/src/ggml-hexagon)
 
 # Basic integration tests
 rnllama_test(rnllama_tests simple_test.cpp)

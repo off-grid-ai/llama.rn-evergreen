@@ -14,6 +14,9 @@ GGML_BACKEND_API bool ggml_backend_is_hexagon(ggml_backend_t backend);
 
 GGML_BACKEND_API ggml_backend_reg_t ggml_backend_hexagon_reg(void);
 
+// What the NPU runs without on this phone and why ("" when nothing): set once the backend has started.
+GGML_BACKEND_API const char * ggml_backend_hexagon_note(void);
+
 #ifdef  __cplusplus
 }
 #endif

@@ -64,6 +64,7 @@
 #include "htp-kparams.h"
 #include "htp-fusion.h"
 #include "htp-lower.h"
+#include "hex-hmx-policy.h"
 
 using intvec  = std::vector<int>;
 using uintvec = std::vector<unsigned int>;
@@ -87,6 +88,7 @@ int    opt_arch       = 0; // autodetect
 size_t opt_ndev       = 1;
 size_t opt_nhvx       = 0; // use all
 int    opt_nhmx       = 1; // when set, enable HMX; when 0, use HVX only
+static const char * g_hmx_note = ""; // why HMX is off by the per-arch rule (hex-hmx-policy.h), "" when it is not
 size_t opt_vtcm_size  = 0; // VTCM size override in bytes; 0 = auto-detect
 size_t opt_vmem       = HTP_OP_MAX_VMEM_DEFAULT;  // max available va space for buffer mappings
 int    opt_etm        = 0;
@@ -3837,6 +3839,11 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
     }
     opt_nhvx      = str_nhvx     ? strtoul(str_nhvx, NULL, 0)             : opt_nhvx;
     opt_nhmx      = str_nhmx     ? atoi(str_nhmx)                         : opt_nhmx;
+    if (!str_nhmx && opt_nhmx != 0 && !ggml_hexagon_hmx_default_on(opt_arch)) {
+        opt_nhmx   = 0;
+        g_hmx_note = ggml_hexagon_hmx_off_reason(opt_arch);
+        GGML_LOG_WARN("ggml-hex: %s (GGML_HEXAGON_NHMX=1 turns it back on)\n", g_hmx_note);
+    }
     opt_vtcm_size = str_vtcm_size ? parse_size(str_vtcm_size)                 : opt_vtcm_size;
     opt_mm_select = str_mm_select ? atoi(str_mm_select)                   : opt_mm_select;
     opt_mm_fwht   = str_mm_fwht   ? atoi(str_mm_fwht)                     : opt_mm_fwht;
@@ -4121,3 +4128,5 @@ ggml_backend_reg_t ggml_backend_hexagon_reg(void) {
 }
 
 GGML_BACKEND_DL_IMPL(ggml_backend_hexagon_reg)
+
+const char * ggml_backend_hexagon_note(void) { return g_hmx_note; }

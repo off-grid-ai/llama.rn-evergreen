@@ -187,6 +187,9 @@ struct llama_rn_context {
     std::string gpu_fallback_reason;
     // "vulkan" or "opencl" when gpu_fallback_reason is set: the GPU backend that was asked for and refused.
     std::string gpu_fallback_from;
+    // Set by loadModel when the model runs on the NPU with a part of it turned off, with why
+    // ("NPU runs without its matrix unit (HMX) on Hexagon v73: ..."); empty otherwise. Never silent.
+    std::string npu_note;
     common_chat_templates_ptr templates;
     int n_ctx = 0;
 
