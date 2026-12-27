@@ -180,6 +180,9 @@ int main(int argc, char **argv) {
     params.n_ctx = getenv("RN_NCTX") ? atoi(getenv("RN_NCTX")) : 8192;
     params.n_batch = 512;   // as the app sets them (llmHelpers.ts: n_batch == n_ubatch)
     params.n_ubatch = 512;
+    // RN_NBATCH=4: every prompt step is at most 4 tokens, so each matmul sees 2..4 columns the way an MTP
+    // verify or a short prompt tail does (the Adreno 830 Q4_K narrow-kernel bug). Test only.
+    if (const char * nb = getenv("RN_NBATCH")) { params.n_batch = params.n_ubatch = std::max(1, atoi(nb)); }
     params.cpuparams.n_threads = threads;
     // RNLLAMA_NGL=99 puts every layer on the GPU (OpenCL on Adreno), as the app's GPU setting does.
     const char *ngl_env = getenv("RNLLAMA_NGL");
@@ -191,10 +194,11 @@ int main(int argc, char **argv) {
     params.sampling.temp = 0.0f;
     params.sampling.top_k = 1;
     params.sampling.user_sampling_config |= COMMON_PARAMS_SAMPLING_CONFIG_TEMP | COMMON_PARAMS_SAMPLING_CONFIG_TOP_K;
+    // RN_ALLOW_OPENCL_HOLD=1: test the OpenCL paths the engine refuses by default (the load-time
+    // CPU fallback and the state hold), so it is set before the load.
+    ctx.allow_opencl_hold = getenv("RN_ALLOW_OPENCL_HOLD") != nullptr;
     if (!ctx.loadModel(params)) { std::fprintf(stderr, "load failed\n"); return 2; }
     if (ctx.completion == nullptr) ctx.completion = new llama_rn_context_completion(&ctx);
-    // RN_ALLOW_OPENCL_HOLD=1: test the OpenCL restore that the engine refuses by default.
-    ctx.allow_opencl_hold = getenv("RN_ALLOW_OPENCL_HOLD") != nullptr;
     auto *c = ctx.completion;
 
     std::string notes;

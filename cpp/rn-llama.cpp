@@ -1072,6 +1072,10 @@ bool llama_rn_context::loadModel(common_params &params_)
                 refusal = rnllama::opencl_hybrid_refusal(ggml_backend_dev_description(dev_info.dev));
                 if (!refusal.empty()) break;
             }
+            if (!refusal.empty() && allow_opencl_hold) {
+                LOG_ERROR("!!! loadModel: OpenCL GUARD BYPASSED (allow_opencl_hold, test only) - %s, kept on the GPU !!!", refusal.c_str());
+                refusal.clear();
+            }
             if (!refusal.empty()) {
                 gpu_fallback_reason = "Ran on the CPU: " + refusal;
                 gpu_fallback_from = "opencl";
