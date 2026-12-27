@@ -1077,13 +1077,24 @@ bool llama_rn_context::loadModel(common_params &params_)
                 refusal = rnllama::opencl_hybrid_refusal(ggml_backend_dev_description(dev_info.dev), arch);
                 if (!refusal.empty()) break;
             }
+            const char * refused_from = "opencl";
+#if defined(GGML_USE_HEXAGON)
+            if (refusal.empty()) {
+                for (const auto & dev_info : m->devices) {
+                    if (dev_info.dev == nullptr || strncmp(ggml_backend_dev_name(dev_info.dev), "HTP", 3) != 0) continue;
+                    const char * note = ggml_backend_hexagon_note();
+                    refusal = rnllama::npu_hybrid_refusal(arch, note != nullptr && note[0] != '\0');
+                    if (!refusal.empty()) { refused_from = "hexagon"; break; }
+                }
+            }
+#endif
             if (!refusal.empty() && allow_opencl_hold) {
                 LOG_ERROR("!!! loadModel: OpenCL GUARD BYPASSED (allow_opencl_hold, test only) - %s, kept on the GPU !!!", refusal.c_str());
                 refusal.clear();
             }
             if (!refusal.empty()) {
                 gpu_fallback_reason = "Ran on the CPU: " + refusal;
-                gpu_fallback_from = "opencl";
+                gpu_fallback_from = refused_from;
                 LOG_WARNING("%s; loading it again on the CPU", gpu_fallback_reason.c_str());
                 llama_init.reset();
                 params.devices = { nullptr };

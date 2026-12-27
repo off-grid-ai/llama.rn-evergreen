@@ -35,6 +35,12 @@ int main() {
     CHECK(!opencl_hold_allowed("QUALCOMM Adreno(TM) 650", false));
     CHECK(!opencl_hold_allowed("unknown", false));
 
+    // NPU: lfm3 refused only on the HVX-only path (HMX off).
+    CHECK(npu_hybrid_refusal("lfm3", true).find("LFM3") == 0);
+    CHECK(npu_hybrid_refusal("lfm3", false).empty());
+    CHECK(npu_hybrid_refusal("qwen35", true).empty());
+    CHECK(npu_hybrid_refusal(nullptr, true).empty());
+
     // HMX: by SoC first (deny: no FP16 HMX; allow: measured right), then the VTCM hint for unlisted SoCs.
     const uint64_t MB = 1024ull * 1024;
     for (const char * soc : {"SM8635", "SM7750", "SM6650"}) {
