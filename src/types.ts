@@ -867,6 +867,8 @@ export type NativeLlamaContext = {
   devices?: Array<string>
   gpu: boolean
   reasonNoGPU: string
+  /** The GPU backend that was asked for and refused ("opencl" or "vulkan"), set when the model runs on the CPU instead. */
+  gpuFallbackFrom?: string
   systemInfo: string
 }
 

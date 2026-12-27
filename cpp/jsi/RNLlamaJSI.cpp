@@ -784,6 +784,7 @@ namespace rnllama_jsi {
                          json result = json::object({
                              {"gpu", gpuEnabled},
                              {"reasonNoGPU", reasonNoGPU},
+                             {"gpuFallbackFrom", gpuEnabled ? std::string() : ctx->gpu_fallback_from},
                              {"systemInfo", common_params_get_system_info(ctx->params)},
                              // Model metadata and chat template capabilities
                              {"model", modelDetailsJson(ctx)},

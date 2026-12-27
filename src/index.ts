@@ -427,6 +427,9 @@ export class LlamaContext {
 
   reasonNoGPU: string = ''
 
+  /** "opencl" or "vulkan" when the GPU asked for was refused and the model runs on the CPU (see reasonNoGPU). */
+  gpuFallbackFrom: string = ''
+
   devices: NativeLlamaContext['devices']
 
   model: NativeLlamaContext['model']
@@ -748,6 +751,7 @@ export class LlamaContext {
     gpu,
     devices,
     reasonNoGPU,
+    gpuFallbackFrom,
     model,
     androidLib,
     systemInfo,
@@ -756,6 +760,7 @@ export class LlamaContext {
     this.gpu = gpu
     this.devices = devices
     this.reasonNoGPU = reasonNoGPU
+    this.gpuFallbackFrom = gpuFallbackFrom ?? ''
     this.model = model
     this.androidLib = androidLib
     this.systemInfo = systemInfo
@@ -1688,6 +1693,7 @@ export async function initLlama(
     gpu,
     devices: usedDevices,
     reasonNoGPU,
+    gpuFallbackFrom,
     model: modelDetails,
     androidLib,
     systemInfo,
@@ -1713,6 +1719,7 @@ export async function initLlama(
     gpu,
     devices: usedDevices,
     reasonNoGPU,
+    gpuFallbackFrom,
     model: modelDetails,
     androidLib,
     systemInfo,

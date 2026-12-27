@@ -185,6 +185,8 @@ struct llama_rn_context {
     // Set by loadModel when a GPU was asked for but the model runs on the CPU, with why ("Ran on the CPU:
     // the Vulkan GPU failed to run this model (...)"); empty otherwise.
     std::string gpu_fallback_reason;
+    // "vulkan" or "opencl" when gpu_fallback_reason is set: the GPU backend that was asked for and refused.
+    std::string gpu_fallback_from;
     common_chat_templates_ptr templates;
     int n_ctx = 0;
 

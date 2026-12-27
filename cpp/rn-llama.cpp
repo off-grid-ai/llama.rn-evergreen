@@ -1,4 +1,5 @@
 #include "rn-llama.h"
+#include "rn-gpu-policy.h"
 #include "ggml-cpu.h"
 #include "rn-tts.h"
 #include "rn-mtmd.hpp"
@@ -1016,6 +1017,7 @@ bool llama_rn_context::loadModel(common_params &params_)
     }
 
     gpu_fallback_reason.clear();
+    gpu_fallback_from.clear();
     if (load_uses_vulkan(params)) {
         std::string earlier;
         {
@@ -1025,10 +1027,12 @@ bool llama_rn_context::loadModel(common_params &params_)
         if (!earlier.empty()) {
             drop_vulkan_devices(params, false);
             gpu_fallback_reason = "Ran on the CPU: the Vulkan GPU failed earlier in this run (" + earlier + ")";
+            gpu_fallback_from = "vulkan";
             LOG_WARNING("%s", gpu_fallback_reason.c_str());
         } else if (load_uses_vulkan(params, true)) {
             // Only Xclipse (see is_refused_vulkan_device). The GPU was asked for and is not used: say why.
             gpu_fallback_reason = "Ran on the CPU: " + refused_vulkan_reason(params);
+            gpu_fallback_from = "vulkan";
             drop_vulkan_devices(params, true);
             LOG_WARNING("%s", gpu_fallback_reason.c_str());
         }
@@ -1048,6 +1052,7 @@ bool llama_rn_context::loadModel(common_params &params_)
                 g_vulkan_failure = what;
             }
             gpu_fallback_reason = "Ran on the CPU: the Vulkan GPU failed to run this model (" + what + ")";
+            gpu_fallback_from = "vulkan";
             LOG_ERROR("%s; loading it again on the CPU", gpu_fallback_reason.c_str());
             llama_init.reset();
             drop_vulkan_devices(params, false);
@@ -1055,6 +1060,28 @@ bool llama_rn_context::loadModel(common_params &params_)
         }
     } else {
         llama_init = common_init_from_params(params);
+    }
+    // A hybrid or recurrent model on an OpenCL GPU that answers it wrongly (rn-gpu-policy.h) loads again on
+    // the CPU, and the app is told why: never a wrong answer, never a silent fallback.
+    if (llama_init != nullptr && llama_init->model() != nullptr) {
+        const llama_model * m = llama_init->model();
+        if (llama_model_is_recurrent(m) || llama_model_is_hybrid(m)) {
+            std::string refusal;
+            for (const auto & dev_info : m->devices) {
+                if (dev_info.dev == nullptr || strncmp(ggml_backend_dev_name(dev_info.dev), "GPUOpenCL", 9) != 0) continue;
+                refusal = rnllama::opencl_hybrid_refusal(ggml_backend_dev_description(dev_info.dev));
+                if (!refusal.empty()) break;
+            }
+            if (!refusal.empty()) {
+                gpu_fallback_reason = "Ran on the CPU: " + refusal;
+                gpu_fallback_from = "opencl";
+                LOG_WARNING("%s; loading it again on the CPU", gpu_fallback_reason.c_str());
+                llama_init.reset();
+                params.devices = { nullptr };
+                params.n_gpu_layers = 0;
+                llama_init = common_init_from_params(params);
+            }
+        }
     }
     model = llama_init != nullptr ? llama_init->model() : nullptr;
     ctx = llama_init != nullptr ? llama_init->context() : nullptr;
@@ -1729,21 +1756,22 @@ bool llama_rn_context::holdState() {
         return false;
     }
 #ifdef GGML_USE_OPENCL
-    // No right answer after an OpenCL restore has been seen yet: with flash
-    // attention off the V cache is transposed, so the restore is many partial
-    // copies, and upstream llama.rn (#230) found OpenCL state save/load wrong
-    // unless kv_unified is on and flash attention off. Until a real Adreno
-    // answers the next message the same as a clear cache, refuse: the next
-    // turn reads its history again (slow), never from a wrong state.
+    // An OpenCL restore is kept only on the Adreno GPUs where a held restore answered the next message the
+    // same as reading the history again (rn-gpu-policy.h). Elsewhere the next turn reads its history again
+    // (slow), never from a wrong state.
     if (params.n_gpu_layers > 0 && llama_init != nullptr && llama_init->model() != nullptr) {
-        for (const auto &dev_info : llama_init->model()->devices) {
+        const llama_model * m = llama_init->model();
+        const bool hybrid = llama_model_is_recurrent(m) || llama_model_is_hybrid(m);
+        for (const auto &dev_info : m->devices) {
             if (dev_info.dev != nullptr && strncmp(ggml_backend_dev_name(dev_info.dev), "GPUOpenCL", 9) == 0) {
+                const char * desc = ggml_backend_dev_description(dev_info.dev);
+                if (rnllama::opencl_hold_allowed(desc, hybrid)) break;
                 if (!allow_opencl_hold) {
-                    LOG_WARNING("holdState: not on the OpenCL GPU (its state restore is unproven); the next turn reads its history again");
+                    LOG_WARNING("holdState: not on this OpenCL GPU (%s: its state restore is unproven); the next turn reads its history again", desc ? desc : "unknown");
                     return false;
                 }
                 // Test-only bypass: loud every time, so a stray one in any build shows in logcat.
-                LOG_ERROR("!!! holdState: OpenCL GUARD BYPASSED (allow_opencl_hold, test only) - holding state on the OpenCL GPU, whose restore is unproven !!!");
+                LOG_ERROR("!!! holdState: OpenCL GUARD BYPASSED (allow_opencl_hold, test only) - holding state on %s, whose restore is unproven !!!", desc ? desc : "an unknown OpenCL GPU");
                 break;
             }
         }
