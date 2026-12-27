@@ -591,7 +591,7 @@ int main(int argc, char **argv) {
         return ok;
     };
     bool ok_think = true;
-    if (hybrid || getenv("RN_CASE11_ALL")) {
+    if ((hybrid && !getenv("RN_CASE11_OFF")) || getenv("RN_CASE11_ALL")) {  // RN_CASE11_OFF: skip the long chats (phones)
         const std::string first = notes + "\nIgnore the notes above. What is the capital of France? Answer in one word.";
         for (bool thinking : {true, false}) {
             ok_think = chat_case(thinking ? "chat, thinking on" : "chat, thinking off", {
