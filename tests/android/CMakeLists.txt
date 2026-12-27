@@ -186,4 +186,8 @@ if(RNLLAMA_ENGINE_SO)
     target_include_directories(stop_latency_app PRIVATE ${RNLLAMA_INCLUDE_DIRS})
     target_compile_definitions(stop_latency_app PRIVATE GGML_USE_OPENCL)
     target_link_libraries(stop_latency_app PRIVATE rnllama_engine log android)
+    # The load-time backend guards as the app meets them: GQ_DEV=cpu|HTP|GPUOpenCL ./guard_check <model.gguf>
+    add_executable(guard_check ${CMAKE_CURRENT_SOURCE_DIR}/../guard_check.cpp)
+    target_include_directories(guard_check PRIVATE ${RNLLAMA_INCLUDE_DIRS})
+    target_link_libraries(guard_check PRIVATE rnllama_engine log android)
 endif()
