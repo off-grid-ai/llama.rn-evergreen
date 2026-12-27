@@ -406,7 +406,9 @@ int main(int argc, char **argv) {
         std::printf("STOPTEST held side prompt (%s): held %d restored %d; next chat message reused %zu/%zu, RE-READ %zu tokens (new ~%zu), first word %.0f ms (no hold: %.0f ms), \"%s\" vs clear-cache \"%s\": %s\n",
                     hp == &held_done ? "finished" : "stopped", hp->held, hp->restored, hp->reused, hp->prompt,
                     hp->prompt - hp->reused, new_tokens_next, hp->first_word_ms, after_side.prompt_ms,
-                    hp->reply.c_str(), ref_next.reply.c_str(), ok_held(*hp) ? "SAME" : "DIFFERENT");
+                    hp->reply.c_str(), ref_next.reply.c_str(),
+                    // The reply on its own, then the verdict (a refused hold is never a pass, but its reply must still match).
+                    hp->reply == ref_next.reply ? (ok_held(*hp) ? "SAME" : "reply SAME, hold NOT USED") : "DIFFERENT");
     }
 
     // 9. A chat switch, done as the app's saveSession / loadSession do
