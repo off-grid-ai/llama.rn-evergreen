@@ -23,9 +23,11 @@ inline int adreno_number(const char * desc) {
 
 // Why a hybrid or recurrent model (Qwen3.5, Mamba, LFM2) must not run on this OpenCL GPU, or "" when it may.
 // arch is the model's general.architecture ("lfm3"), or nullptr.
-// LFM3 (any Adreno): LFM3-VL-2B Q4_K_M answers a ~460-token question wrongly on the Nord 5's Adreno 735
-// at 2 of 5 prompt lengths (459, 461 tokens) where the CPU, Qwen3.5 and Llama are right; the faulty op is
-// not found yet, and Test Lab's one-prompt pass on 740/750 does not clear it.
+// LFM3 (any Adreno): LFM3-VL-2B Q4_K_M answers a ~460-token question wrongly at prompt lengths 459 and 461
+// (465 too on the 740) on the Adreno 735 (Nord 5), 740 (S23 Ultra) and 750 (S24 Ultra), where the CPU, Qwen3.5
+// and Llama are right; the error grows with the number of GPU layers, not from one layer. The 830 (S25 Ultra)
+// is right at all five lengths, but hybrid models stay off its GPU for the decode bug below. Untested Adrenos
+// are refused too until measured with a length sweep (one prompt length passed on 740/750 and missed this).
 // Adreno 830: Qwen3.5 0.8B answers "!!!!" whenever decode continues on a filled cache (a held restore, a
 // loaded session, the next turn); only a read from token 0 is right. Llama on the same phone is right,
 // and Adreno 735 and 750 are right for both.
