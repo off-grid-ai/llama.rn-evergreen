@@ -22,6 +22,8 @@ AEEResult htp_iface_munmap(remote_handle64 h, uint32_t fd);
 AEEResult htp_iface_profiler(remote_handle64 h, uint32_t mode, const struct htp_iface_pmu_conf * pmu);
 AEEResult htp_iface_etm(remote_handle64 h, uint32_t enable);
 AEEResult htp_iface_hwinfo(remote_handle64 h, unsigned int * n_threads, unsigned int * n_hvx, unsigned int * n_hmx, unsigned long long * vtcm_size);
+AEEResult htp_iface_hmx_probe(remote_handle64 h, int32_t force, uint32_t * fp16);
+AEEResult htp_iface_caps(remote_handle64 h, uint32_t * flags);
 
 #ifdef __cplusplus
 }

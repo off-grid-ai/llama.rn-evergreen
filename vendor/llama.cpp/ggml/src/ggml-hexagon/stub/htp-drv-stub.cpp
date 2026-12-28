@@ -667,3 +667,23 @@ AEEResult htp_iface_hwinfo(remote_handle64 h, unsigned int * n_threads, unsigned
     *vtcm_size = STUB_VTCM_SIZE;
     return AEE_SUCCESS;
 }
+
+// The stub's HMX has FP16 unless forced off.
+AEEResult htp_iface_hmx_probe(remote_handle64 h, int32_t force, uint32_t * fp16) {
+    GGML_UNUSED(h);
+    if (!fp16) {
+        return AEE_EFAILED;
+    }
+    *fp16 = force >= 0 ? (force != 0) : 1;
+    return AEE_SUCCESS;
+}
+
+// No capability flags: the stub runs no DSP kernels.
+AEEResult htp_iface_caps(remote_handle64 h, uint32_t * flags) {
+    GGML_UNUSED(h);
+    if (!flags) {
+        return AEE_EFAILED;
+    }
+    *flags = 0;
+    return AEE_SUCCESS;
+}
