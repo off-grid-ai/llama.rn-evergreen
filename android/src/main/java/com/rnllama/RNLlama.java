@@ -211,7 +211,9 @@ public class RNLlama {
     try {
       String htpLibPath = htpDir.getAbsolutePath();
       android.system.Os.setenv("ADSP_LIBRARY_PATH", htpLibPath, true);
-      android.system.Os.setenv("GGML_HEXAGON_DEVICES", "16", true);
+      // NPU sessions: one (HTP0), the one the router uses, unless the app asked for more by setting
+      // GGML_HEXAGON_DEVICES itself. Sixteen made the engine open sessions the S25 Ultra (SM8750) cannot,
+      // and its second session hangs while opening.
       Log.d(NAME, "Set ADSP_LIBRARY_PATH=" + htpLibPath);
     } catch (Exception e) {
       Log.w(NAME, "Failed to set ADSP_LIBRARY_PATH", e);

@@ -12,6 +12,7 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include <future>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -93,6 +94,8 @@ int    opt_arch       = 0; // autodetect
 size_t opt_ndev       = 1;
 size_t opt_nhvx       = 0; // use all
 int    opt_nhmx       = 1; // when set, enable HMX; when 0, use HVX only
+static std::string  g_dev_note;      // why fewer NPU sessions are in use than were configured (a session failed or did not answer), "" when all opened
+static int          opt_probe_ms = 8000; // how long the registry waits for each configured session to open (GGML_HEXAGON_PROBE_MS)
 static const char * g_hmx_note = ""; // why HMX is off (probe, or hex-hmx-policy.h when the probe cannot run), "" when it is on
 static const char * g_hmx_mode = "off"; // "off", "fp16" or "w8a8" (8-bit integer HMX on SoCs whose HMX has no FP16)
 static uint32_t     g_htp_caps = 0;     // HTP_CAP_* the last session's skel reported; 0 for a skel without htp_iface_caps
@@ -3485,20 +3488,52 @@ ggml_hexagon_registry::ggml_hexagon_registry(ggml_backend_reg_t reg) {
     // llama.rn: sessions are created on demand upstream, so a configured device count
     // that exceeds what the SoC allows only fails at first use. Probe the sessions here
     // and truncate the device list at the first failure so callers see the real count.
+    // Each probe runs on its own thread with a bounded wait: on some SoCs (S25 Ultra, SM8750) opening a second
+    // session hangs inside dspqueue_create and never returns, which would hang every caller of the registry. A
+    // session that throws or does not answer in time ends the list there, and the reason is kept for the caller
+    // (ggml_backend_hexagon_devices_note). A session that fails cleanly keeps the ones before it. A session that
+    // does not answer turns the NPU off: on the S25 Ultra the sessions already open then fail too (dspqueue_read
+    // 0x2e, abort at the first decode). Sessions are left allocated after a hang, as a probe thread may still be
+    // inside FastRPC and tearing down an open session talks to the same stuck DSP.
     for (size_t i = 0; i < opt_ndev; i++) {
         auto dev_ctx = static_cast<ggml_backend_hexagon_device_context *>(devices[i].context);
-        try {
-            dev_ctx->session();
-        } catch (const std::exception & exc) {
-            GGML_LOG_WARN("ggml-hex: failed to create session for %s: %s; using %zu device(s)\n",
-                          dev_ctx->c_name(), exc.what(), i);
-            for (size_t j = i; j < opt_ndev; j++) {
-                delete static_cast<ggml_backend_hexagon_device_context *>(devices[j].context);
-                devices[j].context = nullptr;
+        auto result  = std::make_shared<std::promise<std::string>>();
+        auto answer  = result->get_future();
+        std::thread([dev_ctx, result]() {
+            try {
+                dev_ctx->session();
+                result->set_value("");
+            } catch (const std::exception & exc) {
+                result->set_value(exc.what()[0] ? exc.what() : "session could not be created");
+            } catch (...) {
+                result->set_value("session could not be created");
             }
-            opt_ndev = i;
-            break;
+        }).detach();
+
+        std::string why;
+        bool        hung = false;
+        if (answer.wait_for(std::chrono::milliseconds(opt_probe_ms)) != std::future_status::ready) {
+            hung = true;
+            why  = "did not open within " + std::to_string(opt_probe_ms) + " ms";
+        } else {
+            why = answer.get();
         }
+        if (why.empty()) {
+            continue;
+        }
+
+        const size_t keep = hung ? 0 : i;
+        g_dev_note = "NPU session " + std::string(dev_ctx->c_name()) + " " + why + "; using " + std::to_string(keep) +
+                     " NPU session(s)" + (keep == 0 ? ", so the NPU is off" : "");
+        GGML_LOG_WARN("ggml-hex: %s\n", g_dev_note.c_str());
+        for (size_t j = keep; j < opt_ndev; j++) {
+            if (!hung) {
+                delete static_cast<ggml_backend_hexagon_device_context *>(devices[j].context);
+            }
+            devices[j].context = nullptr;
+        }
+        opt_ndev = keep;
+        break;
     }
 }
 
@@ -3959,6 +3994,10 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
     opt_hostbuf = str_hostbuf ? atoi(str_hostbuf) != 0 : opt_hostbuf;
 
     // Parse device configuration
+    const char * str_probe_ms = getenv("GGML_HEXAGON_PROBE_MS");
+    if (str_probe_ms && atoi(str_probe_ms) > 0) {
+        opt_probe_ms = atoi(str_probe_ms);
+    }
     const char * str_devices  = getenv("GGML_HEXAGON_DEVICES");
     if (!str_devices && str_ndev && str_ndev[0] != '\0') {
         GGML_LOG_WARN("DEPRECATED: GGML_HEXAGON_NDEV is deprecated. use GGML_HEXAGON_DEVICES instead\n");
@@ -4213,5 +4252,6 @@ ggml_backend_reg_t ggml_backend_hexagon_reg(void) {
 GGML_BACKEND_DL_IMPL(ggml_backend_hexagon_reg)
 
 const char * ggml_backend_hexagon_note(void) { return g_hmx_note; }
+const char * ggml_backend_hexagon_devices_note(void) { return g_dev_note.c_str(); }
 const char * ggml_backend_hexagon_hmx_mode(void) { return g_hmx_mode; }
 bool ggml_backend_hexagon_hvx_q8_scale_f32(void) { return (g_htp_caps & HTP_CAP_HVX_Q8_SCALE_F32) != 0; }

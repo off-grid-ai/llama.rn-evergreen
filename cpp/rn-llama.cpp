@@ -1127,11 +1127,24 @@ bool llama_rn_context::loadModel(common_params &params_)
 
     npu_note.clear();
 #if defined(GGML_USE_HEXAGON)
+    {
+        // The NPU was dropped at start (its first session failed or did not answer): say so even though no HTP
+        // device is left on this model, so a load that asked for the NPU is not a silent CPU/GPU run.
+        const char * dev_note = ggml_backend_hexagon_devices_note();
+        if (dev_note != nullptr && std::strstr(dev_note, "the NPU is off") != nullptr) {
+            npu_note = dev_note;
+            LOG_WARNING("loadModel: %s", npu_note.c_str());
+        }
+    }
     if (llama_init && llama_init->model() != nullptr) {
         for (const auto & dev_info : llama_init->model()->devices) {
             const char * name = dev_info.dev ? ggml_backend_dev_name(dev_info.dev) : nullptr;
             if (name && std::strncmp(name, "HTP", 3) == 0) {
                 npu_note = rnllama::npu_note_for(ggml_backend_hexagon_hmx_mode(), ggml_backend_hexagon_note());
+                const char * dev_note = ggml_backend_hexagon_devices_note();
+                if (dev_note != nullptr && dev_note[0] != '\0') {
+                    npu_note = npu_note.empty() ? std::string(dev_note) : npu_note + "; " + dev_note;
+                }
                 if (!npu_note.empty()) LOG_WARNING("loadModel: %s", npu_note.c_str());
                 break;
             }
