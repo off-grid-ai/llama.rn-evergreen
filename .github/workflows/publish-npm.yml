@@ -14,7 +14,7 @@ on:
 
 permissions:
   contents: write
-  id-token: write # npm provenance
+  id-token: write # npm Trusted Publishing (OIDC) and provenance; no npm token
 
 jobs:
   publish:
@@ -26,8 +26,12 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version: '24'
           registry-url: https://registry.npmjs.org
+
+      - name: npm with Trusted Publishing
+        # OIDC publishing needs npm 11.5.1 or newer.
+        run: npm install -g npm@^11.5.1 && npm --version
 
       - name: Re-label the released tarball
         id: tarball
@@ -48,9 +52,9 @@ jobs:
 
       - name: Publish
         run: npm publish "$FILE" --access public --provenance
+        # Authenticates by OIDC as the npm trusted publisher (this repo, publish-npm.yml).
         env:
           FILE: ${{ steps.tarball.outputs.file }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Put the tarball on the release
         # Older tarballs stay: apps may already depend on their URLs.
