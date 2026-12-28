@@ -13,6 +13,14 @@
 #      rewritten; only a real conflict fails the run.
 #   4. regenerate the version files upstream normally produces at build time
 #
+# Before step 2 a drop gate checks that every commit made straight into
+# vendor/<dep> since the last sync (the last commit that changed vendor/VERSIONS)
+# is still in the incoming tree (upstream export + scripts/patches). If one would
+# be overwritten, the run stops before touching vendor/ and lists them: land the
+# change upstream or turn it into a scripts/patches/<dep>/*.patch first.
+# LLAMA_RN_ALLOW_DROP=1 overrides. `--gate-only` runs just the gate for
+# llama.cpp; SYNC_LLAMA_CPP_REPO / SYNC_LLAMA_CPP_REF try another repo or ref.
+#
 # Everything this script writes is committed. Builds and `npm run bootstrap`
 # never run it, so CI always compiles the tree as checked in. Run it after
 # editing vendor/VERSIONS or scripts/patches/.
@@ -26,6 +34,13 @@ CACHE_DIR="${LLAMA_RN_CACHE_DIR:-$HOME/.cache/llama.rn}"
 
 # shellcheck source=../vendor/VERSIONS
 source "$VENDOR_DIR/VERSIONS"
+
+# Try a repo or ref before pinning it in VERSIONS (e.g. the drop gate on a fork branch)
+LLAMA_CPP_REPO="${SYNC_LLAMA_CPP_REPO:-$LLAMA_CPP_REPO}"
+LLAMA_CPP_REF="${SYNC_LLAMA_CPP_REF:-$LLAMA_CPP_REF}"
+
+GATE_ONLY=""
+[ "${1:-}" = "--gate-only" ] && GATE_ONLY=1
 
 # ---------------------------------------------------------------------------
 # Subset manifests. Paths are upstream pathspecs; a directory takes everything
@@ -233,14 +248,14 @@ ensure_repo() {
   RESOLVED_COMMIT="$commit"
 }
 
-# Export the pinned subset into vendor/<name>. Files upstream removed
-# disappear; entries in KEEP survive.
+# Export the pinned subset into vendor/<name> (or into <dest>). Files upstream
+# removed disappear; entries in KEEP survive.
 export_subset() {
   local name="$1" commit="$2" prefix="$3"
   local paths_ref="${prefix}_PATHS[@]" prune_ref="${prefix}_PRUNE[@]" keep_ref="${prefix}_KEEP[@]"
   local paths=("${!paths_ref}") prune=("${!prune_ref}") keep=("${!keep_ref}")
   local repo="$CACHE_DIR/$name"
-  local dest="$VENDOR_DIR/$name"
+  local dest="${4:-$VENDOR_DIR/$name}"
   local tmp
   tmp="$(mktemp -d)"
 
@@ -402,6 +417,78 @@ record_commit() {
   mv "$tmp" "$VENDOR_DIR/VERSIONS"
 }
 
+# Lines a vendor commit added that are still in vendor/ at HEAD but not in the
+# incoming tree. Prints "<count> line(s) missing, first: <file>: <line>", or
+# nothing. Lines a later commit changed again are left to that commit's check.
+gate_missing_lines() {  # <vendor dir> <commit diff> <incoming tree> <tmp dir>
+  local vdir="$1" diff="$2" tree="$3" tmp="$4" f rel n=0 first="" missing
+  norm() { sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | LC_ALL=C sort -u; }
+  while read -r f; do
+    rel="${f#"$vdir"/}"
+    awk -v F="b/$f" '$1 == "+++" { on = ($2 == F); next } on && /^\+/ { print substr($0, 2) }' "$diff" |
+      norm | awk 'length($0) >= 12' > "$tmp/added"
+    [ -s "$tmp/added" ] || continue
+    git -C "$ROOT_DIR" show "HEAD:$f" 2>/dev/null | norm > "$tmp/now" || true
+    if [ -f "$tree/$rel" ]; then norm < "$tree/$rel" > "$tmp/incoming"; else : > "$tmp/incoming"; fi
+    missing="$(LC_ALL=C comm -12 "$tmp/added" "$tmp/now" | LC_ALL=C comm -23 - "$tmp/incoming")"
+    [ -n "$missing" ] || continue
+    n=$((n + $(wc -l <<< "$missing")))
+    [ -n "$first" ] || first="$rel: $(head -n 1 <<< "$missing" | cut -c1-100)"
+  done < <(sed -n 's|^+++ b/||p' "$diff")
+  [ "$n" -eq 0 ] || echo "$n line(s) missing, first: $first"
+}
+
+# Drop gate: commits made straight into vendor/<name> since the last sync must
+# survive this one. The incoming tree (export + patches) is built in a temp dir;
+# each commit's vendor diff must reverse-apply to it, or else every line it
+# added that is still at HEAD must be in it. Returns 1 with the list otherwise.
+drop_gate() {
+  local name="$1" prefix="$2" commit="$3"
+  local vdir="vendor/$name" base commits repo_var="${prefix}_REPO"
+  base="$(git -C "$ROOT_DIR" log -1 --format=%H -- vendor/VERSIONS)"
+  [ -n "$base" ] || return 0
+  commits="$(git -C "$ROOT_DIR" rev-list --reverse "$base..HEAD" -- "$vdir")"
+  if [ -z "$commits" ]; then
+    echo "  drop gate: no commits in $vdir since the last sync"
+    return 0
+  fi
+
+  local tmp p c miss strip
+  tmp="$(mktemp -d)"
+  export_subset "$name" "$commit" "$prefix" "$tmp/tree"
+  for p in "$PATCHES_DIR/$name"/*.patch; do
+    [ -e "$p" ] || continue
+    patch -p1 -N -s -d "$tmp/tree" < "$p" >/dev/null 2>&1 || true
+  done
+
+  # a/vendor/<name>/... -> strip 3 components
+  strip=$(( $(tr -cd / <<< "$vdir" | wc -c) + 2 ))
+  local dropped=() n=0
+  for c in $commits; do
+    git -C "$ROOT_DIR" show --format= "$c" -- "$vdir" > "$tmp/c.diff"
+    [ -s "$tmp/c.diff" ] || continue
+    n=$((n + 1))
+    if (cd "$tmp/tree" && git apply --check -R -p"$strip" "$tmp/c.diff") >/dev/null 2>&1; then
+      continue
+    fi
+    miss="$(gate_missing_lines "$vdir" "$tmp/c.diff" "$tmp/tree" "$tmp")"
+    [ -n "$miss" ] || continue
+    dropped+=("$(git -C "$ROOT_DIR" log -1 --format='%h %s' "$c" | cut -c1-110)")
+    dropped+=("      $miss")
+  done
+  rm -rf "$tmp"
+
+  if [ "${#dropped[@]}" -eq 0 ]; then
+    echo "  drop gate: all $n commit(s) in $vdir since $(git -C "$ROOT_DIR" rev-parse --short "$base") are in the incoming tree"
+    return 0
+  fi
+  echo "  drop gate: FAILED, this sync would drop $(( ${#dropped[@]} / 2 )) of $n commit(s) made in $vdir since $(git -C "$ROOT_DIR" rev-parse --short "$base"):" >&2
+  printf '    %s\n' "${dropped[@]}" >&2
+  echo "  Land them in ${!repo_var:-upstream} or add them to scripts/patches/$name/, then run again (LLAMA_RN_ALLOW_DROP=1 overrides)." >&2
+  [ -n "${LLAMA_RN_ALLOW_DROP:-}" ] && return 0
+  return 1
+}
+
 sync_dep() {
   local name="$1" prefix="$2"
   local repo_var="${prefix}_REPO" ref_var="${prefix}_REF"
@@ -412,6 +499,8 @@ sync_dep() {
   log "Syncing $name @ ${!ref_var}"
   ensure_repo "$name" "${!repo_var}" "${!ref_var}"
   echo "  commit: $RESOLVED_COMMIT"
+  drop_gate "$name" "$prefix" "$RESOLVED_COMMIT" || exit 1
+  [ -z "$GATE_ONLY" ] || return 0
   export_subset "$name" "$RESOLVED_COMMIT" "$prefix"
   # Recorded before patching: update-patch.sh diffs against this pin, also
   # when a patch below is left for a human to fix
@@ -496,6 +585,9 @@ check_decision_port() {
 }
 
 sync_dep llama.cpp LLAMA_CPP
+if [ -n "$GATE_ONLY" ]; then
+  exit 0
+fi
 generate_llama_cpp_version_files
 check_decision_port
 sync_dep codec.cpp CODEC_CPP
