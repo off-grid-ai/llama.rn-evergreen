@@ -148,8 +148,10 @@ size_t opt_mbuf_static = 1ul * 1024 * 1024 * 1024; // max static (weight/KV) buf
 size_t opt_mbuf_total  = 0;                        // total buffer space limit (0 = unconstrained)
 
 int    opt_mm_select     = 3; // 3 = W8A8 INT HMX -> FP16 HMX -> HVX -> CPU, 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU.
-                              // Default: 2 on a session whose HMX has FP16 (not v75), 3 where it has none or on v75 (set at session start).
+                              // Default 3 everywhere; on an HMX with FP16 (not v75) a matmul narrower than opt_w8a8_min_dim runs FP16.
 static bool g_mm_select_env = false; // GGML_HEXAGON_MM_SELECT was set by hand: it wins over the per-chip default
+int    opt_w8a8_min_dim  = 0; // with mm_select 3: W8A8 only when both matmul dims (k and n) are at least this; FP16 HMX below
+static bool g_w8a8_min_dim_env = false; // GGML_HEXAGON_W8A8_MIN_DIM was set by hand
 int    opt_mm_fwht       = 1; // 0 = off, 1 = auto (default, Q6_K/Q8_0/F8_E4M3), 2 = always enable online block-32 FWHT in W8A8 HMX matmul
 int    opt_fa_select     = 3; // 3 = INT HMX W8A8 (default) -> FP16 HMX -> HVX -> CPU, 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
 int    opt_fa_split      = 1; // 1 = head-split + team-split when n_kv_heads < N_cores (default), 0 = off
@@ -2611,22 +2613,23 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
                           (unsigned) perr, this->hmx_fp16 ? "yes" : "no");
         }
     }
-    // Default text matmul: FP16 HMX where this HMX has FP16, W8A8 integer HMX where it has none (mm_select stays 3
-    // there). FP16 is closer to the CPU (S23 Ultra, KLD ctx 1024: Qwen3.5 0.8B Q4_0 0.0013 vs 0.019 with W8A8, LFM3 2B
-    // Q4_K_M 0.0037 vs 0.015). GGML_HEXAGON_MM_SELECT set by hand wins.
-    // Except v75 (SM8650, S24 family): there FP16 HMX gives LFM3 2B Q4_K_M a KLD that changes run to run (0.047,
-    // 0.018, 0.008 on S24 Ultra and S24, ctx 1024 x4) while W8A8 (0.0145) and HVX are the same on every run, so v75
-    // stays on W8A8 integer HMX. Qwen3.5 0.8B is steady on both (0.0013 FP16).
-    if (!g_mm_select_env && this->n_hmx > 0 && this->hmx_fp16 && opt_mm_select == 3) {
-        if (opt_arch == 75) {
-            GGML_LOG_INFO("ggml-hex: %s v75 (%s): default matmul stays W8A8 integer HMX (FP16 HMX is not steady here)\n",
-                          this->c_name(), this->soc_model[0] ? this->soc_model : "SoC unknown");
-        } else {
-            opt_mm_select = 2;
-        }
+    // Default text matmul: W8A8 integer HMX (mm_select 3). It reads 1.6-2x faster than FP16 HMX at the same write
+    // speed, but small models lose accuracy on it, so where this HMX has FP16 a matmul narrower than 2048 (k or n)
+    // runs FP16 HMX. Test Lab 28 Dec, KLD vs CPU ctx 1024 x4, FP16 / W8A8, S25 Ultra and S26:
+    //   Qwen3.5 0.8B Q4_0 (1024 wide)  0.0011 / 0.0175     Gemma 3 1B Q4_0 (1152 wide)  0.0038 / 0.084 and 0.071
+    //   LFM3 VL 2B Q4_K_M (2048 wide)  0.0037 / 0.0153     pp512 FP16 -> W8A8: LFM3 3,518 -> 6,869 and 4,858 -> 8,637
+    // v75 (SM8650, S24 family) keeps W8A8 for every matmul: FP16 HMX there gives a KLD that changes run to run (S24
+    // Ultra, S24 0.047 / 0.018 / 0.008; Xiaomi 14 0.0038-0.056) and is slower (Xiaomi 14 pp512 2,081 vs 3,268).
+    // GGML_HEXAGON_MM_SELECT (2 = FP16 everywhere) and GGML_HEXAGON_W8A8_MIN_DIM set by hand win.
+    if (!g_w8a8_min_dim_env) {
+        opt_w8a8_min_dim = (!g_mm_select_env && this->n_hmx > 0 && this->hmx_fp16 && opt_mm_select == 3 && opt_arch != 75) ? 2048 : 0;
     }
-    // The mode the text matmul actually uses: mm_select 2 runs FP16 HMX, 3 runs W8A8 integer HMX, even where this
-    // HMX also has FP16 (v75). What the chip can do is logged on its own ("HMX FP16 capable").
+    if (!g_mm_select_env && this->n_hmx > 0 && this->hmx_fp16 && opt_mm_select == 3 && opt_arch == 75) {
+        GGML_LOG_INFO("ggml-hex: %s v75 (%s): every matmul stays W8A8 integer HMX (FP16 HMX is not steady here)\n",
+                      this->c_name(), this->soc_model[0] ? this->soc_model : "SoC unknown");
+    }
+    // The mode the text matmul actually uses: mm_select 2 runs FP16 HMX, 3 runs W8A8 integer HMX (FP16 below the
+    // width cutoff where set). What the chip can do is logged on its own ("HMX FP16 capable").
     this->hmx_mode = this->n_hmx == 0 || opt_mm_select < 2 ? "off" : (opt_mm_select == 2 && this->hmx_fp16 ? "fp16" : "w8a8");
     g_hmx_mode     = this->hmx_mode;
 
@@ -2638,8 +2641,13 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
         GGML_LOG_INFO("ggml-hex: %s skel caps: 0x%x%s\n", this->c_name(), (unsigned) g_htp_caps,
                       cerr == 0 ? "" : " (skel without htp_iface_caps)");
     }
-    GGML_LOG_INFO("ggml-hex: %s HMX mode: %s (mm_select %d%s), HMX FP16 capable: %s\n", this->c_name(), this->hmx_mode,
-                  opt_mm_select, g_mm_select_env ? ", set by GGML_HEXAGON_MM_SELECT" : "",
+    char w8a8_cut[96] = "";
+    if (opt_mm_select >= 3 && opt_w8a8_min_dim > 0 && this->n_hmx > 0 && this->hmx_fp16) {
+        snprintf(w8a8_cut, sizeof(w8a8_cut), ", fp16 for matmuls under %d wide%s", opt_w8a8_min_dim,
+                 g_w8a8_min_dim_env ? " (GGML_HEXAGON_W8A8_MIN_DIM)" : "");
+    }
+    GGML_LOG_INFO("ggml-hex: %s HMX mode: %s (mm_select %d%s)%s, HMX FP16 capable: %s\n", this->c_name(), this->hmx_mode,
+                  opt_mm_select, g_mm_select_env ? ", set by GGML_HEXAGON_MM_SELECT" : "", w8a8_cut,
                   this->n_hmx > 0 ? (this->hmx_fp16 ? "yes" : "no") : "n/a");
 
     if (opt_profile) {
@@ -3969,6 +3977,10 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
     opt_vtcm_size = str_vtcm_size ? parse_size(str_vtcm_size)                 : opt_vtcm_size;
     opt_mm_select = str_mm_select ? atoi(str_mm_select)                   : opt_mm_select;
     g_mm_select_env = str_mm_select != nullptr;
+    if (const char * str_w8a8_min_dim = getenv("GGML_HEXAGON_W8A8_MIN_DIM")) {
+        opt_w8a8_min_dim   = atoi(str_w8a8_min_dim);
+        g_w8a8_min_dim_env = true;
+    }
     opt_mm_fwht   = str_mm_fwht   ? atoi(str_mm_fwht)                     : opt_mm_fwht;
     opt_fa_select = str_fa_select ? atoi(str_fa_select)                   : opt_fa_select;
     opt_fa_split  = str_fa_split  ? atoi(str_fa_split)                   : opt_fa_split;

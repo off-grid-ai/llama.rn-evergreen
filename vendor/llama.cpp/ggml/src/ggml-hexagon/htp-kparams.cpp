@@ -869,7 +869,10 @@ static bool htp_kparams_solve_hmx_mm(
     uint8_t        kernel_type     = f16_kernel_type;
     const uint32_t min_k           = htp_hmx_w8a8_min_k((int) wtype);
     const bool     needs_scale     = ggml_needs_scale((ggml_type) wtype);
-    const bool     allow_w8a8      = (opt_mm_select >= 3) && (!dst || ggml_prec_get_acc(dst) != GGML_PREC_F32);
+    // W8A8 below the width cutoff only where FP16 HMX cannot run (an HMX without FP16)
+    const bool     wide_enough     = opt_w8a8_min_dim <= 0 || !htp_session_hmx_fp16(sess) ||
+                                     (ne00_padded >= opt_w8a8_min_dim && ne01_padded >= opt_w8a8_min_dim);
+    const bool     allow_w8a8      = (opt_mm_select >= 3) && wide_enough && (!dst || ggml_prec_get_acc(dst) != GGML_PREC_F32);
     if (is_tiled && htp_is_hmx_w8a8_weight_type((int) wtype) && allow_w8a8 &&
         ne00_padded >= (int) min_k && (ne00_padded % min_k) == 0) {
         kernel_type = (is_batched && !is_matmul_id) ? HTP_MM_KERNEL_HMX_W8A8_BATCHED : HTP_MM_KERNEL_HMX_W8A8_2D;
