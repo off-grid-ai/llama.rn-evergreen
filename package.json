@@ -10,6 +10,7 @@
   "files": [
     "bin",
     "install/download-native-artifacts.js",
+    "install/download.js",
     "install/native-artifacts.json",
     "install/engine-signing-public-key.pem",
     "src",
