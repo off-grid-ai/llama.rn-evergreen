@@ -17,9 +17,6 @@
 #ifdef GGML_USE_METAL
 #include "ggml-metal/ggml-metal-device.h"
 #endif
-#if defined(GGML_USE_HEXAGON)
-#include "ggml-hexagon.h"
-#endif
 
 #if defined(__ANDROID__)
 #include <sys/sysinfo.h>
@@ -153,10 +150,13 @@ inline static json backend_devices_info() {
             device_info["metadata"]["memorySource"] = "systemRAM";
         }
 
-#if defined(GGML_USE_HEXAGON)
         // NPU sessions the backend dropped at start (one failed to open or did not answer in time), with the reason.
-        if (std::string(backend_name) == "HTP") {
-            const char * dev_note = ggml_backend_hexagon_devices_note();
+        // Looked up through the backend registry, not a compile-time backend macro: this header is built once for every
+        // Android variant (see RNLLAMA_VARIANT_MACROS in android/src/main/rnllama/CMakeLists.txt).
+        typedef const char * (*devices_note_fn)(void);
+        devices_note_fn devices_note = reg ? (devices_note_fn) ggml_backend_reg_get_proc_address(reg, "ggml_backend_hexagon_devices_note") : nullptr;
+        if (devices_note != nullptr) {
+            const char * dev_note = devices_note();
             if (dev_note != nullptr && dev_note[0] != '\0') {
                 if (!device_info.contains("metadata")) {
                     device_info["metadata"] = json::object();
@@ -164,7 +164,6 @@ inline static json backend_devices_info() {
                 device_info["metadata"]["sessionNote"] = dev_note;
             }
         }
-#endif
 
         // Add to devices array
         devices_array.push_back(device_info);

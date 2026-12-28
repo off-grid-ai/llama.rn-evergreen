@@ -3719,6 +3719,9 @@ static void * ggml_backend_hexagon_get_proc_address(ggml_backend_reg_t reg, cons
     if (strcmp(name, "ggml_backend_comm_allreduce_tensor") == 0) {
         return (void *) ggml_backend_hexagon_comm_allreduce_tensor;
     }
+    if (strcmp(name, "ggml_backend_hexagon_devices_note") == 0) {
+        return (void *) ggml_backend_hexagon_devices_note;
+    }
     return NULL;
 }
 
