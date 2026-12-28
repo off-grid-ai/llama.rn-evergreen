@@ -5,6 +5,7 @@
 #include "ggml-impl.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 
@@ -1208,6 +1209,43 @@ static bool htp_kparams_solve_smallk_mm(
     return true;
 }
 
+static const char * htp_mm_kernel_name(int32_t kt) {
+    switch (kt) {
+        case HTP_MM_KERNEL_HMX_F16_2D:         return "HMX_F16_2D";
+        case HTP_MM_KERNEL_HMX_F16_BATCHED:    return "HMX_F16_BATCHED";
+        case HTP_MM_KERNEL_HMX_W8A8_2D:        return "HMX_W8A8_2D";
+        case HTP_MM_KERNEL_HMX_W8A8_BATCHED:   return "HMX_W8A8_BATCHED";
+        case HTP_MM_KERNEL_HVX_F16_F16_VTCM:   return "HVX_F16_F16_VTCM";
+        case HTP_MM_KERNEL_HVX_F32_F32_VTCM:   return "HVX_F32_F32_VTCM";
+        case HTP_MM_KERNEL_HVX_BF16_F32_VTCM:  return "HVX_BF16_F32_VTCM";
+        case HTP_MM_KERNEL_HVX_QUANT_ROW:      return "HVX_QUANT_ROW";
+        case HTP_MM_KERNEL_HVX_QUANT_BLOCK:    return "HVX_QUANT_BLOCK";
+        case HTP_MM_KERNEL_HVX_SMALLK:         return "HVX_SMALLK";
+        default:                               return "UNSUPPORTED";
+    }
+}
+
+// Log the matmul kernel the solver picked, once per (op, weight type, kernel), so the load log shows
+// which path (FP16 HMX, W8A8 HMX or HVX) each weight type takes without per-token output.
+enum { HTP_MM_LOG_MM = 0, HTP_MM_LOG_MM_ID, HTP_MM_LOG_MM_NX, HTP_MM_LOG_MM_GLU, HTP_MM_LOG_N };
+static void htp_mm_log_kernel_once(const struct ggml_hexagon_session * sess, int op_idx, const struct ggml_tensor * src0,
+                                   const struct ggml_tensor * src1, const struct htp_mm_kernel_params * kparams) {
+    static const char * op_names[HTP_MM_LOG_N] = { "MUL_MAT", "MUL_MAT_ID", "MUL_MAT_NX", "MUL_MAT_GLU" };
+    static std::atomic<uint32_t> seen[HTP_MM_LOG_N][GGML_TYPE_COUNT];
+    const int32_t kt = kparams->kernel_type;
+    if (op_idx < 0 || op_idx >= HTP_MM_LOG_N || src0->type < 0 || src0->type >= GGML_TYPE_COUNT || kt < 0 || kt >= 32) {
+        return;
+    }
+    const uint32_t bit = 1u << kt;
+    if (seen[op_idx][src0->type].fetch_or(bit, std::memory_order_relaxed) & bit) {
+        return;
+    }
+    const char * hmx_mode = htp_mm_kernel_is_hmx_w8a8(kt) ? "W8A8" : htp_mm_kernel_is_hmx_f16(kt) ? "FP16" : "off";
+    GGML_LOG_INFO("ggml-hex: %s matmul kernel: op %s wtype %s -> %s (hmx %s, mm_select %d) first at k %d n %d m %d\n",
+                  htp_session_name(sess), op_names[op_idx], ggml_type_name(src0->type), htp_mm_kernel_name(kt), hmx_mode,
+                  opt_mm_select, (int) src0->ne[0], (int) src0->ne[1], (int) src1->ne[1]);
+}
+
 static bool htp_kparams_solve_matmul_impl(
     const struct ggml_hexagon_session * sess,
     const struct ggml_tensor * src0,
@@ -1285,6 +1323,7 @@ finalize:
                     htp_session_name(sess), is_matmul_id ? "MUL_MAT_ID" : "MUL_MAT", kparams->vtcm_size, vtcm_budget);
         return false;
     }
+    htp_mm_log_kernel_once(sess, is_matmul_id ? HTP_MM_LOG_MM_ID : HTP_MM_LOG_MM, src0, src1, kparams);
     return true;
 }
 
@@ -1556,7 +1595,11 @@ finalize:
     kparams->div_r2       = init_fastdiv_values((ne02 > 0 && ne12 >= ne02) ? ne12 / ne02 : 1);
     kparams->div_r3       = init_fastdiv_values((ne03 > 0 && ne13 >= ne03) ? ne13 / ne03 : 1);
     kparams->div_ne12     = init_fastdiv_values(ne12);
-    return (size_t) kparams->vtcm_size <= vtcm_budget;
+    if ((size_t) kparams->vtcm_size > vtcm_budget) {
+        return false;
+    }
+    htp_mm_log_kernel_once(sess, HTP_MM_LOG_MM_NX, src0, act, kparams);
+    return true;
 }
 
 static bool htp_kparams_solve_mmnx_glu(
@@ -1620,7 +1663,11 @@ static bool htp_kparams_solve_mmnx_glu(
     kparams->div_r2       = init_fastdiv_values((ne02 > 0 && ne12 >= ne02) ? ne12 / ne02 : 1);
     kparams->div_r3       = init_fastdiv_values((ne03 > 0 && ne13 >= ne03) ? ne13 / ne03 : 1);
     kparams->div_ne12     = init_fastdiv_values(ne12);
-    return kparams->n_hmx == 1 && htp_mm_kernel_is_hmx_2d(kparams->kernel_type) && (size_t) kparams->vtcm_size <= vtcm_budget;
+    if (!(kparams->n_hmx == 1 && htp_mm_kernel_is_hmx_2d(kparams->kernel_type) && (size_t) kparams->vtcm_size <= vtcm_budget)) {
+        return false;
+    }
+    htp_mm_log_kernel_once(sess, HTP_MM_LOG_MM_GLU, w_gate, act, kparams);
+    return true;
 }
 
 static bool htp_kparams_solve_mmidnx(

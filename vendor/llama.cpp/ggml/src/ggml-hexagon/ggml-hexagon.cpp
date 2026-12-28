@@ -144,7 +144,9 @@ size_t opt_mbuf_dyn    = 512ul * 1024 * 1024;      // max dynamic (compute) buff
 size_t opt_mbuf_static = 1ul * 1024 * 1024 * 1024; // max static (weight/KV) buffer size
 size_t opt_mbuf_total  = 0;                        // total buffer space limit (0 = unconstrained)
 
-int    opt_mm_select     = 3; // 3 = W8A8 INT HMX -> FP16 HMX -> HVX -> CPU (default), 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
+int    opt_mm_select     = 3; // 3 = W8A8 INT HMX -> FP16 HMX -> HVX -> CPU, 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU.
+                              // Default: 2 on a session whose HMX has FP16, 3 where it has none (set at session start).
+static bool g_mm_select_env = false; // GGML_HEXAGON_MM_SELECT was set by hand: it wins over the per-chip default
 int    opt_mm_fwht       = 1; // 0 = off, 1 = auto (default, Q6_K/Q8_0/F8_E4M3), 2 = always enable online block-32 FWHT in W8A8 HMX matmul
 int    opt_fa_select     = 3; // 3 = INT HMX W8A8 (default) -> FP16 HMX -> HVX -> CPU, 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
 int    opt_fa_split      = 1; // 1 = head-split + team-split when n_kv_heads < N_cores (default), 0 = off
@@ -2606,6 +2608,12 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
                           (unsigned) perr, this->hmx_fp16 ? "yes" : "no");
         }
     }
+    // Default text matmul: FP16 HMX where this HMX has FP16, W8A8 integer HMX where it has none (mm_select stays 3
+    // there). FP16 is closer to the CPU (S23 Ultra, KLD ctx 1024: Qwen3.5 0.8B Q4_0 0.0013 vs 0.019 with W8A8, LFM3 2B
+    // Q4_K_M 0.0037 vs 0.015). GGML_HEXAGON_MM_SELECT set by hand wins.
+    if (!g_mm_select_env && this->n_hmx > 0 && this->hmx_fp16 && opt_mm_select == 3) {
+        opt_mm_select = 2;
+    }
     this->hmx_mode = this->n_hmx == 0 || opt_mm_select < 2 ? "off" : (this->hmx_fp16 ? "fp16" : "w8a8");
     g_hmx_mode     = this->hmx_mode;
 
@@ -2617,7 +2625,8 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
         GGML_LOG_INFO("ggml-hex: %s skel caps: 0x%x%s\n", this->c_name(), (unsigned) g_htp_caps,
                       cerr == 0 ? "" : " (skel without htp_iface_caps)");
     }
-    GGML_LOG_INFO("ggml-hex: %s HMX mode: %s\n", this->c_name(), this->hmx_mode);
+    GGML_LOG_INFO("ggml-hex: %s HMX mode: %s (mm_select %d%s)\n", this->c_name(), this->hmx_mode, opt_mm_select,
+                  g_mm_select_env ? ", set by GGML_HEXAGON_MM_SELECT" : "");
 
     if (opt_profile) {
         htp_iface_pmu_conf pmu_conf{};
@@ -3910,6 +3919,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
     g_nhmx_env    = str_nhmx != nullptr;
     opt_vtcm_size = str_vtcm_size ? parse_size(str_vtcm_size)                 : opt_vtcm_size;
     opt_mm_select = str_mm_select ? atoi(str_mm_select)                   : opt_mm_select;
+    g_mm_select_env = str_mm_select != nullptr;
     opt_mm_fwht   = str_mm_fwht   ? atoi(str_mm_fwht)                     : opt_mm_fwht;
     opt_fa_select = str_fa_select ? atoi(str_fa_select)                   : opt_fa_select;
     opt_fa_split  = str_fa_split  ? atoi(str_fa_split)                   : opt_fa_split;
