@@ -11,6 +11,11 @@ on:
         description: Released version, e.g. 0.13.0-b12032
         required: true
         type: string
+      dist_tag:
+        description: npm dist-tag (npm 11 needs one for a prerelease version such as 0.13.0-b13705.12)
+        required: false
+        default: latest
+        type: string
 
 permissions:
   contents: write
@@ -51,10 +56,11 @@ jobs:
           VERSION: ${{ inputs.version }}
 
       - name: Publish
-        run: npm publish "$FILE" --access public --provenance
+        run: npm publish "$FILE" --access public --provenance --tag "$DIST_TAG"
         # Authenticates by OIDC as the npm trusted publisher (this repo, publish-npm.yml).
         env:
           FILE: ${{ steps.tarball.outputs.file }}
+          DIST_TAG: ${{ inputs.dist_tag }}
 
       - name: Put the tarball on the release
         # Older tarballs stay: apps may already depend on their URLs.
