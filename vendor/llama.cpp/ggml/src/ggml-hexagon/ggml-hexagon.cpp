@@ -148,7 +148,7 @@ size_t opt_mbuf_static = 1ul * 1024 * 1024 * 1024; // max static (weight/KV) buf
 size_t opt_mbuf_total  = 0;                        // total buffer space limit (0 = unconstrained)
 
 int    opt_mm_select     = 3; // 3 = W8A8 INT HMX -> FP16 HMX -> HVX -> CPU, 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU.
-                              // Default 3 everywhere; on an HMX with FP16 (not v75) a matmul narrower than opt_w8a8_min_dim runs FP16.
+                              // Default 3 everywhere; on an HMX with FP16 a matmul narrower than opt_w8a8_min_dim runs FP16.
 static bool g_mm_select_env = false; // GGML_HEXAGON_MM_SELECT was set by hand: it wins over the per-chip default
 int    opt_w8a8_min_dim  = 0; // with mm_select 3: W8A8 only when both matmul dims (k and n) are at least this; FP16 HMX below
 static bool g_w8a8_min_dim_env = false; // GGML_HEXAGON_W8A8_MIN_DIM was set by hand
@@ -2618,15 +2618,13 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
     // runs FP16 HMX. Test Lab 28 Dec, KLD vs CPU ctx 1024 x4, FP16 / W8A8, S25 Ultra and S26:
     //   Qwen3.5 0.8B Q4_0 (1024 wide)  0.0011 / 0.0175     Gemma 3 1B Q4_0 (1152 wide)  0.0038 / 0.084 and 0.071
     //   LFM3 VL 2B Q4_K_M (2048 wide)  0.0037 / 0.0153     pp512 FP16 -> W8A8: LFM3 3,518 -> 6,869 and 4,858 -> 8,637
-    // v75 (SM8650, S24 family) keeps W8A8 for every matmul: FP16 HMX there gives a KLD that changes run to run (S24
-    // Ultra, S24 0.047 / 0.018 / 0.008; Xiaomi 14 0.0038-0.056) and is slower (Xiaomi 14 pp512 2,081 vs 3,268).
+    // v75 (SM8650, S24 family) takes the same cutoff. Under 2048 FP16 HMX is steady there (S24, S24 Ultra, 3 runs each,
+    // identical): Qwen3.5 0.8B 0.0013 vs W8A8 0.0174, Gemma 3 1B 0.0039 vs 0.075, pp512 5,100-5,560 (W8A8 6,080-6,470,
+    // CPU 190-350, HVX alone 280-390). At 2048 and over it stays W8A8: FP16 HMX on LFM3 2B gave a KLD that changed run
+    // to run (S24 Ultra, S24 0.047 / 0.018 / 0.008; Xiaomi 14 0.0038-0.056) and read slower (Xiaomi 14 2,081 vs 3,268).
     // GGML_HEXAGON_MM_SELECT (2 = FP16 everywhere) and GGML_HEXAGON_W8A8_MIN_DIM set by hand win.
     if (!g_w8a8_min_dim_env) {
-        opt_w8a8_min_dim = (!g_mm_select_env && this->n_hmx > 0 && this->hmx_fp16 && opt_mm_select == 3 && opt_arch != 75) ? 2048 : 0;
-    }
-    if (!g_mm_select_env && this->n_hmx > 0 && this->hmx_fp16 && opt_mm_select == 3 && opt_arch == 75) {
-        GGML_LOG_INFO("ggml-hex: %s v75 (%s): every matmul stays W8A8 integer HMX (FP16 HMX is not steady here)\n",
-                      this->c_name(), this->soc_model[0] ? this->soc_model : "SoC unknown");
+        opt_w8a8_min_dim = (!g_mm_select_env && this->n_hmx > 0 && this->hmx_fp16 && opt_mm_select == 3) ? 2048 : 0;
     }
     // The mode the text matmul actually uses: mm_select 2 runs FP16 HMX, 3 runs W8A8 integer HMX (FP16 below the
     // width cutoff where set). What the chip can do is logged on its own ("HMX FP16 capable").

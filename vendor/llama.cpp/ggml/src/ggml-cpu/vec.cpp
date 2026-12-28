@@ -250,6 +250,28 @@ void ggml_vec_dot_bf16(int n, float * GGML_RESTRICT s, size_t bs, ggml_bf16_t * 
         }
         GGML_F32x4_REDUCE_4(sumf, sum[0], sum[1], sum[2], sum[3]);
     }
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+    // Arm had no BF16 path here, so phones ran this dot product one element at a time (Gemma 4's BF16
+    // per_layer_model_proj was 19-26% of Pixel 11 prompt read). BFDOT where the build has BF16, else widen to FP32.
+    float32x4_t c0 = vdupq_n_f32(0.0f), c1 = vdupq_n_f32(0.0f), c2 = vdupq_n_f32(0.0f), c3 = vdupq_n_f32(0.0f);
+#if defined(__ARM_FEATURE_BF16_VECTOR_ARITHMETIC)
+    for (; i + 32 <= n; i += 32) {
+        c0 = vbfdotq_f32(c0, vld1q_bf16((const bfloat16_t *)(x + i)),      vld1q_bf16((const bfloat16_t *)(y + i)));
+        c1 = vbfdotq_f32(c1, vld1q_bf16((const bfloat16_t *)(x + i + 8)),  vld1q_bf16((const bfloat16_t *)(y + i + 8)));
+        c2 = vbfdotq_f32(c2, vld1q_bf16((const bfloat16_t *)(x + i + 16)), vld1q_bf16((const bfloat16_t *)(y + i + 16)));
+        c3 = vbfdotq_f32(c3, vld1q_bf16((const bfloat16_t *)(x + i + 24)), vld1q_bf16((const bfloat16_t *)(y + i + 24)));
+    }
+#else
+    for (; i + 16 <= n; i += 16) {
+        const uint16x8_t x0 = vld1q_u16((const uint16_t *)(x + i)), x1 = vld1q_u16((const uint16_t *)(x + i + 8));
+        const uint16x8_t y0 = vld1q_u16((const uint16_t *)(y + i)), y1 = vld1q_u16((const uint16_t *)(y + i + 8));
+        c0 = vfmaq_f32(c0, vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(x0), 16)), vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(y0), 16)));
+        c1 = vfmaq_f32(c1, vreinterpretq_f32_u32(vshll_high_n_u16(x0, 16)),         vreinterpretq_f32_u32(vshll_high_n_u16(y0, 16)));
+        c2 = vfmaq_f32(c2, vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(x1), 16)), vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(y1), 16)));
+        c3 = vfmaq_f32(c3, vreinterpretq_f32_u32(vshll_high_n_u16(x1, 16)),         vreinterpretq_f32_u32(vshll_high_n_u16(y1, 16)));
+    }
+#endif
+    sumf += (ggml_float) vaddvq_f32(vaddq_f32(vaddq_f32(c0, c1), vaddq_f32(c2, c3)));
 #endif
 
     for (; i < n; ++i) {
