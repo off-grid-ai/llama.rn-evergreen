@@ -95,6 +95,7 @@ size_t opt_nhvx       = 0; // use all
 int    opt_nhmx       = 1; // when set, enable HMX; when 0, use HVX only
 static const char * g_hmx_note = ""; // why HMX is off (probe, or hex-hmx-policy.h when the probe cannot run), "" when it is on
 static const char * g_hmx_mode = "off"; // "off", "fp16" or "w8a8" (8-bit integer HMX on SoCs whose HMX has no FP16)
+static uint32_t     g_htp_caps = 0;     // HTP_CAP_* the last session's skel reported; 0 for a skel without htp_iface_caps
 static bool g_nhmx_env = false;      // GGML_HEXAGON_NHMX was set by hand: it wins over the rule
 size_t opt_vtcm_size  = 0; // VTCM size override in bytes; 0 = auto-detect
 size_t opt_vmem       = HTP_OP_MAX_VMEM_DEFAULT;  // max available va space for buffer mappings
@@ -2607,6 +2608,15 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
     }
     this->hmx_mode = this->n_hmx == 0 || opt_mm_select < 2 ? "off" : (this->hmx_fp16 ? "fp16" : "w8a8");
     g_hmx_mode     = this->hmx_mode;
+
+    // What the loaded skel carries. An older skel has no htp_iface_caps (the call fails): it carries nothing.
+    {
+        uint32_t caps = 0;
+        const int cerr = htp_iface_caps(this->handle, &caps);
+        g_htp_caps     = cerr == 0 ? caps : 0;
+        GGML_LOG_INFO("ggml-hex: %s skel caps: 0x%x%s\n", this->c_name(), (unsigned) g_htp_caps,
+                      cerr == 0 ? "" : " (skel without htp_iface_caps)");
+    }
     GGML_LOG_INFO("ggml-hex: %s HMX mode: %s\n", this->c_name(), this->hmx_mode);
 
     if (opt_profile) {
@@ -4186,3 +4196,4 @@ GGML_BACKEND_DL_IMPL(ggml_backend_hexagon_reg)
 
 const char * ggml_backend_hexagon_note(void) { return g_hmx_note; }
 const char * ggml_backend_hexagon_hmx_mode(void) { return g_hmx_mode; }
+bool ggml_backend_hexagon_hvx_q8_scale_f32(void) { return (g_htp_caps & HTP_CAP_HVX_Q8_SCALE_F32) != 0; }

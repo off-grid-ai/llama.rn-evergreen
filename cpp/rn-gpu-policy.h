@@ -50,8 +50,12 @@ inline std::string opencl_hybrid_refusal(const char * desc, const char * arch = 
 // the Measure question wrongly on the Nord 5 (SM8635) and its KL divergence from the CPU is 0.28-0.62; with HMX on,
 // FP16 (S23 Ultra SM8550, S24 Ultra SM8650, right at all five prompt lengths 459-467) or 8-bit W8A8 on a chip
 // whose HMX has no FP16 (razr plus 2024 SM8635: KLD 0.018 Q4_0, 0.020 Q4_K_M), it may run.
-inline std::string npu_hybrid_refusal(const char * arch, bool hmx_off) {
-    if (hmx_off && arch != nullptr && std::strcmp(arch, "lfm3") == 0) {
+// hvx_q8_fixed: the running skel reports the fp32 HVX q8 activation scale (ggml_backend_hexagon_hvx_q8_scale_f32(),
+// engine f2846a74f, here 834b96f7), the cause of the HVX-only error. With it LFM3 forced onto HVX has KLD 0.0055
+// (S23 Ultra, was 0.60) and 0.0052 (a second v85 chip, was 4.26), so HVX-only LFM3 may run. A skel without the
+// bit (older engine, or a pack whose DSP libraries predate it) is refused as before.
+inline std::string npu_hybrid_refusal(const char * arch, bool hmx_off, bool hvx_q8_fixed = false) {
+    if (hmx_off && !hvx_q8_fixed && arch != nullptr && std::strcmp(arch, "lfm3") == 0) {
         return "LFM3 on this NPU without its matrix unit (HMX) answers some prompts wrongly, so it runs on the CPU";
     }
     return "";

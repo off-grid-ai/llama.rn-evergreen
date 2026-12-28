@@ -1082,7 +1082,8 @@ bool llama_rn_context::loadModel(common_params &params_)
             if (refusal.empty()) {
                 for (const auto & dev_info : m->devices) {
                     if (dev_info.dev == nullptr || strncmp(ggml_backend_dev_name(dev_info.dev), "HTP", 3) != 0) continue;
-                    refusal = rnllama::npu_hybrid_refusal(arch, rnllama::npu_hmx_off(ggml_backend_hexagon_hmx_mode()));
+                    refusal = rnllama::npu_hybrid_refusal(arch, rnllama::npu_hmx_off(ggml_backend_hexagon_hmx_mode()),
+                                                         ggml_backend_hexagon_hvx_q8_scale_f32());
                     if (!refusal.empty()) { refused_from = "hexagon"; break; }
                 }
             }

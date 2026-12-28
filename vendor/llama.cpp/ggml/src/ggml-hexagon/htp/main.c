@@ -850,6 +850,17 @@ AEEResult htp_iface_hmx_probe(remote_handle64 handle, int32_t force, uint32_t * 
     return AEE_SUCCESS;
 }
 
+// What this skel's code carries (HTP_CAP_* in htp-ops.h). A bit is set only here, never computed, so a
+// skel built without a fix cannot report it: drop the bit in the same change that drops the fix.
+AEEResult htp_iface_caps(remote_handle64 handle, uint32_t * flags) {
+    (void) handle;
+    if (!flags) {
+        return AEE_EBADPARM;
+    }
+    *flags = HTP_CAP_HVX_Q8_SCALE_F32;
+    return AEE_SUCCESS;
+}
+
 AEEResult htp_iface_hwinfo(remote_handle64 handle, uint32_t * n_threads, uint32_t * n_hvx, uint32_t * n_hmx, uint64_t * vtcm_size) {
     (void)handle;
     if (!n_threads || !n_hvx || !n_hmx || !vtcm_size) {

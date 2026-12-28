@@ -1,6 +1,8 @@
 // Dynamic quantizers that produce tiled activations
 
 // q8 block scale in fp32: returns d = absmax / 127 and writes x * (1 / d) as qf32.
+// The skel reports this as HTP_CAP_HVX_Q8_SCALE_F32 (htp_iface_caps in main.c); the app lets LFM3 run on the HVX-only
+// path only when it sees that bit. Going back to an fp16 scale must drop the bit too.
 // fp32 because an fp16 d is subnormal for block absmax below ~0.0078 (127 * 2^-14), and hvx_vec_inverse_f16
 // floors such inputs, which corrupts the quantized activations of small-magnitude blocks.
 static inline HVX_Vector hvx_q8_scale_f32(HVX_Vector vmax_sf, HVX_Vector vx_sf, HVX_Vector * vxs_qf) {

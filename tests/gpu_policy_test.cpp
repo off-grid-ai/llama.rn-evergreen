@@ -47,6 +47,13 @@ int main() {
     CHECK(npu_hmx_off("off") && npu_hmx_off(nullptr) && !npu_hmx_off("fp16") && !npu_hmx_off("w8a8"));
     CHECK(npu_hybrid_refusal("lfm3", npu_hmx_off("w8a8")).empty());
     CHECK(npu_hybrid_refusal("lfm3", npu_hmx_off("off")).find("LFM3") == 0);
+    // HVX-only LFM3: allowed once the skel reports the fp32 HVX q8 scale; an older skel (no bit) is still refused.
+    CHECK(npu_hybrid_refusal("lfm3", npu_hmx_off("off"), true).empty());
+    CHECK(npu_hybrid_refusal("lfm3", npu_hmx_off("off"), false).find("LFM3") == 0);
+    CHECK(npu_hybrid_refusal("lfm3", npu_hmx_off(nullptr), false).find("LFM3") == 0);
+    CHECK(npu_hybrid_refusal("lfm3", npu_hmx_off("fp16"), false).empty());
+    CHECK(npu_hybrid_refusal("lfm3", npu_hmx_off("w8a8"), true).empty());
+    CHECK(npu_hybrid_refusal("qwen35", npu_hmx_off("off"), true).empty());
     CHECK(npu_note_for("w8a8", "").find("8-bit") != std::string::npos);
     CHECK(npu_note_for("fp16", "x").empty());
     CHECK(npu_note_for("off", "why") == "why");

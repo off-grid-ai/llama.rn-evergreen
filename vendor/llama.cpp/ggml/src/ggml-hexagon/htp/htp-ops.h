@@ -155,6 +155,12 @@ enum htp_op_code {
 
 #define HTP_OP_MAX_VMEM_DEFAULT (3355443200u)
 
+// Capabilities the skel reports through htp_iface_caps(), so the host knows what the DSP code it runs carries.
+// A skel without htp_iface_caps (older than these bits) carries none of them.
+// HVX q8 activation scale computed in fp32 (hvx_q8_scale_f32 in hvx-mm-kernels-tiled.h): without it the HVX matmul
+// crushes blocks with absmax below ~0.0078, and LFM3 on the HVX-only path answers wrongly.
+#define HTP_CAP_HVX_Q8_SCALE_F32 (1u << 0)
+
 #define HTP_MMAP_MAX_VMEM  (2147483648u)
 
 #define HTP_DDR_SPAD_SIZE  (512 * 1024)
