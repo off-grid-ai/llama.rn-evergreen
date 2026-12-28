@@ -350,6 +350,7 @@ struct ggml_hexagon_session {
     const char * hmx_policy_reason = "";
     const char * hmx_mode          = "off"; // "off", "fp16" or "w8a8"
     char         soc_model[PROP_VALUE_MAX] = "";  // ro.soc.model, "" when unknown
+    char         soc_maker[PROP_VALUE_MAX] = "";  // ro.product.manufacturer (phone maker), "" when unknown
     uint64_t vtcm_size   = 0;
     size_t   max_vmem    = 0;
     uint32_t fence_seq   = 0;
@@ -2487,6 +2488,9 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
             this->hmx_policy_on     = ggml_hexagon_hmx_default_on(soc, this->vtcm_size) != 0;
             this->hmx_policy_reason = ggml_hexagon_hmx_off_reason(soc, this->vtcm_size);
             snprintf(this->soc_model, sizeof(this->soc_model), "%s", soc);
+#if defined(__ANDROID__)
+            __system_property_get("ro.product.manufacturer", this->soc_maker);
+#endif
             GGML_LOG_INFO("ggml-hex: %s hwinfo: threads %u, hvx %u, hmx %u, vtcm %llu MB\n",
                           this->c_name(), this->n_threads, this->n_hvx, this->n_hmx,
                           (unsigned long long)(this->vtcm_size / (1024 * 1024)));
@@ -2614,14 +2618,22 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
     // Default text matmul: FP16 HMX where this HMX has FP16, W8A8 integer HMX where it has none (mm_select stays 3
     // there). FP16 is closer to the CPU (S23 Ultra, KLD ctx 1024: Qwen3.5 0.8B Q4_0 0.0013 vs 0.019 with W8A8, LFM3 2B
     // Q4_K_M 0.0037 vs 0.015). GGML_HEXAGON_MM_SELECT set by hand wins.
-    // Except v75 (SM8650, S24 family): there FP16 HMX gives LFM3 2B Q4_K_M a KLD that changes run to run (0.047,
-    // 0.018, 0.008 on S24 Ultra and S24, ctx 1024 x4) while W8A8 (0.0145) and HVX are the same on every run, so v75
-    // stays on W8A8 integer HMX. Qwen3.5 0.8B is steady on both (0.0013 FP16).
+    // Except Samsung's v75 (SM8650 "for Galaxy": S24, Z Flip6/Fold6): there FP16 HMX gives LFM3 2B Q4_K_M a KLD that
+    // changes run to run (0.0039-0.10 on all 13 Samsung SM8650 phones in Test Lab, ctx 1024 x4, 2 runs each) while W8A8
+    // (0.014543) and HVX are the same on every run, so it stays on W8A8 integer HMX. The Xiaomi 14 (same SM8650) is
+    // steady on FP16 (0.003785 twice), so v75 phones from other makers get FP16. A v75 whose maker is unknown stays on
+    // W8A8, the safe side. Qwen3.5 0.8B is steady on both (0.0013 FP16).
     if (!g_mm_select_env && this->n_hmx > 0 && this->hmx_fp16 && opt_mm_select == 3) {
-        if (opt_arch == 75) {
-            GGML_LOG_INFO("ggml-hex: %s v75 (%s): default matmul stays W8A8 integer HMX (FP16 HMX is not steady here)\n",
-                          this->c_name(), this->soc_model[0] ? this->soc_model : "SoC unknown");
+        const bool samsung_or_unknown = this->soc_maker[0] == '\0' || strcasecmp(this->soc_maker, "samsung") == 0;
+        if (opt_arch == 75 && samsung_or_unknown) {
+            GGML_LOG_INFO("ggml-hex: %s v75 (%s, %s): default matmul stays W8A8 integer HMX (FP16 HMX is not steady here)\n",
+                          this->c_name(), this->soc_model[0] ? this->soc_model : "SoC unknown",
+                          this->soc_maker[0] ? this->soc_maker : "maker unknown");
         } else {
+            if (opt_arch == 75) {
+                GGML_LOG_INFO("ggml-hex: %s v75 (%s, %s): FP16 HMX default (only Samsung's v75 stays on W8A8)\n",
+                              this->c_name(), this->soc_model[0] ? this->soc_model : "SoC unknown", this->soc_maker);
+            }
             opt_mm_select = 2;
         }
     }
