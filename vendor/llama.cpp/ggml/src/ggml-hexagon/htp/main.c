@@ -840,6 +840,11 @@ AEEResult htp_iface_hmx_probe(remote_handle64 handle, int32_t force, uint32_t * 
         vtcm_acquire(ctx);
         hmx_queue_push(ctx->hmx_queue, hmx_queue_make_desc(htp_hmx_fp16_probe_fn, &p));
         hmx_queue_pop(ctx->hmx_queue);
+        // The probe ran on the HMX queue, which took the HMX lock. Only suspend drops it (as at the end of
+        // process_opbatch), so without this an idle session holds HMX and other users of it (QNN, a second
+        // session) abort after 10 s.
+        hmx_queue_suspend(ctx->hmx_queue);
+        hmx_queue_flush(ctx->hmx_queue);
         vtcm_release(ctx);
         ok = p.ok;
     }
