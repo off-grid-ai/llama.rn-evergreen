@@ -145,7 +145,7 @@ size_t opt_mbuf_static = 1ul * 1024 * 1024 * 1024; // max static (weight/KV) buf
 size_t opt_mbuf_total  = 0;                        // total buffer space limit (0 = unconstrained)
 
 int    opt_mm_select     = 3; // 3 = W8A8 INT HMX -> FP16 HMX -> HVX -> CPU, 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU.
-                              // Default: 2 on a session whose HMX has FP16, 3 where it has none (set at session start).
+                              // Default: 2 on a session whose HMX has FP16 (not v75), 3 where it has none or on v75 (set at session start).
 static bool g_mm_select_env = false; // GGML_HEXAGON_MM_SELECT was set by hand: it wins over the per-chip default
 int    opt_mm_fwht       = 1; // 0 = off, 1 = auto (default, Q6_K/Q8_0/F8_E4M3), 2 = always enable online block-32 FWHT in W8A8 HMX matmul
 int    opt_fa_select     = 3; // 3 = INT HMX W8A8 (default) -> FP16 HMX -> HVX -> CPU, 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
@@ -2611,8 +2611,16 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
     // Default text matmul: FP16 HMX where this HMX has FP16, W8A8 integer HMX where it has none (mm_select stays 3
     // there). FP16 is closer to the CPU (S23 Ultra, KLD ctx 1024: Qwen3.5 0.8B Q4_0 0.0013 vs 0.019 with W8A8, LFM3 2B
     // Q4_K_M 0.0037 vs 0.015). GGML_HEXAGON_MM_SELECT set by hand wins.
+    // Except v75 (SM8650, S24 family): there FP16 HMX gives LFM3 2B Q4_K_M a KLD that changes run to run (0.047,
+    // 0.018, 0.008 on S24 Ultra and S24, ctx 1024 x4) while W8A8 (0.0145) and HVX are the same on every run, so v75
+    // stays on W8A8 integer HMX. Qwen3.5 0.8B is steady on both (0.0013 FP16).
     if (!g_mm_select_env && this->n_hmx > 0 && this->hmx_fp16 && opt_mm_select == 3) {
-        opt_mm_select = 2;
+        if (opt_arch == 75) {
+            GGML_LOG_INFO("ggml-hex: %s v75 (%s): default matmul stays W8A8 integer HMX (FP16 HMX is not steady here)\n",
+                          this->c_name(), this->soc_model[0] ? this->soc_model : "SoC unknown");
+        } else {
+            opt_mm_select = 2;
+        }
     }
     this->hmx_mode = this->n_hmx == 0 || opt_mm_select < 2 ? "off" : (this->hmx_fp16 ? "fp16" : "w8a8");
     g_hmx_mode     = this->hmx_mode;
