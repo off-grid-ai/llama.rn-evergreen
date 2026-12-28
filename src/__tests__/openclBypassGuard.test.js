@@ -41,6 +41,6 @@ describe('OpenCL guard bypass stays test-only', () => {
   })
 
   it('the JS API has no way to pass it', () => {
-    expect(sources.filter(([f, s]) => f.startsWith('src') && /allowOpenclHold|allow_opencl_hold/i.test(s)).map(([f]) => f)).toEqual([])
+    expect(sources.filter(([f, s]) => f.startsWith('src') && /allowopenclhold|allow_opencl_hold/i.test(s)).map(([f]) => f)).toEqual([])
   })
 })

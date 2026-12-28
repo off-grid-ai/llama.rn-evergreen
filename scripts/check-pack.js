@@ -21,36 +21,39 @@ const files = new Set(JSON.parse(out)[0].files.map((f) => f.path))
 const problems = []
 
 // An entry point resolves the way Node and Metro do: as written, or with a JS/TS extension or an index file.
+const EXTENSIONS = ['.js', '.ts', '.tsx', '.d.ts', '.json']
 const resolves = (entry) => {
   const base = path.posix.normalize(entry)
-  const tries = [base]
-  for (const ext of ['.js', '.ts', '.tsx', '.d.ts', '.json']) tries.push(base + ext, `${base}/index${ext}`)
+  const tries = [base, ...EXTENSIONS.flatMap((ext) => [base + ext, `${base}/index${ext}`])]
   return tries.some((t) => files.has(t))
 }
 
-for (const field of ['main', 'module', 'types', 'react-native']) {
+;['main', 'module', 'types', 'react-native'].forEach((field) => {
   if (pkg[field] && !resolves(pkg[field])) problems.push(`package.json "${field}" points at ${pkg[field]}, not in the pack`)
-}
+})
 
 const bob = pkg['react-native-builder-bob']
 if (bob) {
-  for (const target of bob.targets || []) {
+  ;(bob.targets || []).forEach((target) => {
     const name = Array.isArray(target) ? target[0] : target
     const folder = `${bob.output}/${name}/`
     if (![...files].some((f) => f.startsWith(folder))) problems.push(`${folder} is missing: run bob build before packing`)
-  }
+  })
 }
 
-for (const file of files) {
-  if (!/^(install|bin)\/.*\.js$/.test(file) && file !== 'app.plugin.js') continue
-  const source = fs.readFileSync(path.join(dir, file), 'utf8')
-  for (const [, request] of source.matchAll(/require\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g)) {
-    const target = path.posix.join(path.posix.dirname(file), request)
-    if (!resolves(target)) problems.push(`${file} requires ${request}, which the pack leaves out`)
-  }
-}
+// Relative requires in the install scripts, the bin tools and the Expo plugin must land inside the pack.
+const REQUIRE = /require\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g
+;[...files]
+  .filter((file) => /^(install|bin)\/.*\.js$/.test(file) || file === 'app.plugin.js')
+  .forEach((file) => {
+    const source = fs.readFileSync(path.join(dir, file), 'utf8')
+    Array.from(source.matchAll(REQUIRE), (m) => m[1]).forEach((request) => {
+      const target = path.posix.join(path.posix.dirname(file), request)
+      if (!resolves(target)) problems.push(`${file} requires ${request}, which the pack leaves out`)
+    })
+  })
 
-if (problems.length) {
+if (problems.length > 0) {
   console.error(`${pkg.name}@${pkg.version} would ship broken:\n- ${problems.join('\n- ')}`)
   process.exit(1)
 }
