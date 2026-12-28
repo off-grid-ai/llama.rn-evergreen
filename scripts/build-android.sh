@@ -3,7 +3,9 @@
 set -e
 
 # Build configuration
-NDK_VERSION=${NDK_VERSION:-27.3.13750724}
+# r28b, the NDK in the Docker build. A native build that fell back to r27d made every librnllama about 0.8 MB
+# larger compressed (.text 10.0 -> 11.6 MB in the i8mm variant) for the same code: 0.13.0-b13705.13 vs .11.
+NDK_VERSION=${NDK_VERSION:-28.1.13356709}
 ANDROID_PLATFORM=android-21
 CMAKE_BUILD_TYPE=Release
 

@@ -412,6 +412,7 @@ jobs:
           tar -xzf llama-rn-android-jni-libs.tar.gz
           npm ci --ignore-scripts
           npm pack --pack-destination "$RUNNER_TEMP"
+          node scripts/check-pack.js
 
       # A throwaway app on the app's React Native compiles the JNI wrapper
       # exactly as the app's own Gradle build would.
@@ -611,6 +612,8 @@ jobs:
           BRIDGE=$(node scripts/engine-pack.js bridge)
           node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json'));p.offgrid={...p.offgrid,engineBridge:process.argv[1]};fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n')" "$BRIDGE"
           npm pack
+          # Fails the release if an entry point, a lib/ target or an install require is missing from the pack.
+          node scripts/check-pack.js
 
       - name: Sign the engine manifest
         id: manifest

@@ -25,8 +25,14 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout the release's source
         uses: actions/checkout@v4
+        with:
+          ref: v${{ inputs.version }}
+
+      # 0.13.0-b13705.12 and .13 went out with no lib/: their tarballs were packed without bob build, so main,
+      # module, types and the Expo plugin pointed at nothing. Build lib/ from the release's own tag, and the
+      # re-label step adds it to a tarball that lacks it.
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -38,6 +44,11 @@ jobs:
         # OIDC publishing needs npm 11.5.1 or newer.
         run: npm install -g npm@^11.5.1 && npm --version
 
+      - name: Build lib/ from source
+        run: |
+          npm ci --ignore-scripts
+          npx bob build
+
       - name: Re-label the released tarball
         id: tarball
         run: |
@@ -47,6 +58,12 @@ jobs:
           tar -xzf "$RUNNER_TEMP"/release/*.tgz -C "$RUNNER_TEMP/pkg"
           cd "$RUNNER_TEMP/pkg/package"
           node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json'));p.name=process.argv[1];fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n')" "$NAME"
+          if [ ! -d lib ]; then
+            echo "The released tarball has no lib/; adding the one built from v$VERSION"
+            cp -R "$GITHUB_WORKSPACE/lib" lib
+          fi
+          # Fails the job before anything is published if an entry point, a lib/ target or an install require is missing.
+          node "$GITHUB_WORKSPACE/scripts/check-pack.js" .
           # The tarball is already built; packing must not rebuild it.
           FILE=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" | tail -1)
           echo "file=$RUNNER_TEMP/$FILE" >> "$GITHUB_OUTPUT"
