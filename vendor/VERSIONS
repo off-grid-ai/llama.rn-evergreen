@@ -5,8 +5,8 @@
 # See vendor/README.md.
 
 LLAMA_CPP_REPO=https://github.com/off-grid-ai/llama.cpp
-LLAMA_CPP_REF=4bfd6cae4a1cb80f36541c916eb89fa36ad7eede
-LLAMA_CPP_COMMIT=4bfd6cae4a1cb80f36541c916eb89fa36ad7eede
+LLAMA_CPP_REF=4033d671f96cf6fb15aefdd4f657f437d5f0b869
+LLAMA_CPP_COMMIT=4033d671f96cf6fb15aefdd4f657f437d5f0b869
 
 CODEC_CPP_REPO=https://github.com/mybigday/codec.cpp
 CODEC_CPP_REF=69887762ed3bb9ffcecaff332c8b78809aff61e0

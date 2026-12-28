@@ -71,7 +71,7 @@ struct ggml_kleidiai_context {
     int sme_thread_cap; // <= 0 means "SME disabled/unknown"
     int thread_hint;    // <= 0 means "no hint"
     int chunk_multiplier;
-} static ctx = { CPU_FEATURE_NONE, nullptr, nullptr, nullptr, nullptr, 0, -1, 4 };
+} static ctx = { CPU_FEATURE_NONE, nullptr, nullptr, nullptr, nullptr, 0, -1, 16 }; // chunk_multiplier 16: see the commit for the Pixel 11 sweep
 
 static inline bool is_sme_family(cpu_feature f) {
     return (f & (CPU_FEATURE_SME | CPU_FEATURE_SME2)) != CPU_FEATURE_NONE;

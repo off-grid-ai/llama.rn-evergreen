@@ -840,6 +840,11 @@ AEEResult htp_iface_hmx_probe(remote_handle64 handle, int32_t force, uint32_t * 
         vtcm_acquire(ctx);
         hmx_queue_push(ctx->hmx_queue, hmx_queue_make_desc(htp_hmx_fp16_probe_fn, &p));
         hmx_queue_pop(ctx->hmx_queue);
+        // The HMX thread takes the HMX lock for the probe and keeps it until told to suspend, as after an op batch.
+        // Without this the lock stays held after start-up, and another session on the same NPU (a second engine)
+        // waits on HAP_compute_res_hmx_lock until it times out.
+        hmx_queue_suspend(ctx->hmx_queue);
+        hmx_queue_flush(ctx->hmx_queue);
         vtcm_release(ctx);
         ok = p.ok;
     }
