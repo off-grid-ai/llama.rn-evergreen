@@ -2593,7 +2593,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
                 GGML_LOG_WARN("ggml-hex: %s HMX probe says FP16 but %s is known to have no FP16 HMX: using W8A8 integer HMX\n",
                               this->c_name(), this->soc_model);
             }
-            GGML_LOG_INFO("ggml-hex: %s HMX FP16: %s\n", this->c_name(), this->hmx_fp16 ? "yes" : "no");
+            GGML_LOG_INFO("ggml-hex: %s HMX FP16 capable: %s\n", this->c_name(), this->hmx_fp16 ? "yes" : "no");
             if (!this->hmx_fp16 && opt_mm_select < 3 && !g_nhmx_env) {
                 this->n_hmx = 0;
                 g_hmx_note  = "NPU runs without its matrix unit (HMX) on this chip: its HMX has no FP16 mode and the 8-bit kernels are switched off";
@@ -2625,7 +2625,9 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
             opt_mm_select = 2;
         }
     }
-    this->hmx_mode = this->n_hmx == 0 || opt_mm_select < 2 ? "off" : (this->hmx_fp16 ? "fp16" : "w8a8");
+    // The mode the text matmul actually uses: mm_select 2 runs FP16 HMX, 3 runs W8A8 integer HMX, even where this
+    // HMX also has FP16 (v75). What the chip can do is logged on its own ("HMX FP16 capable").
+    this->hmx_mode = this->n_hmx == 0 || opt_mm_select < 2 ? "off" : (opt_mm_select == 2 && this->hmx_fp16 ? "fp16" : "w8a8");
     g_hmx_mode     = this->hmx_mode;
 
     // What the loaded skel carries. An older skel has no htp_iface_caps (the call fails): it carries nothing.
@@ -2636,8 +2638,9 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
         GGML_LOG_INFO("ggml-hex: %s skel caps: 0x%x%s\n", this->c_name(), (unsigned) g_htp_caps,
                       cerr == 0 ? "" : " (skel without htp_iface_caps)");
     }
-    GGML_LOG_INFO("ggml-hex: %s HMX mode: %s (mm_select %d%s)\n", this->c_name(), this->hmx_mode, opt_mm_select,
-                  g_mm_select_env ? ", set by GGML_HEXAGON_MM_SELECT" : "");
+    GGML_LOG_INFO("ggml-hex: %s HMX mode: %s (mm_select %d%s), HMX FP16 capable: %s\n", this->c_name(), this->hmx_mode,
+                  opt_mm_select, g_mm_select_env ? ", set by GGML_HEXAGON_MM_SELECT" : "",
+                  this->n_hmx > 0 ? (this->hmx_fp16 ? "yes" : "no") : "n/a");
 
     if (opt_profile) {
         htp_iface_pmu_conf pmu_conf{};
