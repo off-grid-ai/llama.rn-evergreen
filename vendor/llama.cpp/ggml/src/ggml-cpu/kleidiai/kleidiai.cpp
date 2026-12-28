@@ -70,8 +70,9 @@ struct ggml_kleidiai_context {
     ggml_kleidiai_kernels * kernels_f32;
     int sme_thread_cap; // <= 0 means "SME disabled/unknown"
     int thread_hint;    // <= 0 means "no hint"
-    int chunk_multiplier;
-} static ctx = { CPU_FEATURE_NONE, nullptr, nullptr, nullptr, nullptr, 0, -1, 16 }; // chunk_multiplier 16: see the commit for the Pixel 11 sweep
+    int chunk_multiplier;      // chunks per thread for a prompt matmul (m > 1)
+    int chunk_multiplier_gemv; // chunks per thread for a one-token matmul (m == 1)
+} static ctx = { CPU_FEATURE_NONE, nullptr, nullptr, nullptr, nullptr, 0, -1, 16, 4 }; // see the commits for the phone sweeps
 
 static inline bool is_sme_family(cpu_feature f) {
     return (f & (CPU_FEATURE_SME | CPU_FEATURE_SME2)) != CPU_FEATURE_NONE;
@@ -338,7 +339,8 @@ static void init_kleidiai_context(void) {
             bool ok = false;
             int multiplier = parse_uint_env(env_chunk_mult, "GGML_KLEIDIAI_CHUNK_MULTIPLIER", &ok);
             if (ok && multiplier > 0) {
-                ctx.chunk_multiplier = multiplier;
+                ctx.chunk_multiplier      = multiplier;
+                ctx.chunk_multiplier_gemv = multiplier;
             }
         }
 
@@ -484,8 +486,14 @@ static inline size_t ceil_div_size(size_t a, size_t b) {
     return b == 0 ? 0 : (a + b - 1) / b;
 }
 
-static inline size_t kleidiai_chunk_cols(size_t n, int nth_total, bool disable_chunking, size_t n_step) {
-    const size_t multiplier = (nth_total == 1 || disable_chunking) ? 1 : std::max<size_t>(1, (size_t) ctx.chunk_multiplier);
+// More, smaller chunks let fast cores take more of a prompt matmul on phones that mix core speeds. A one-token matmul is
+// small enough that the extra chunk claims cost more than they balance, so it keeps 4 (S25 Ultra decode 40.6 vs 39.0).
+static inline int kleidiai_chunk_multiplier(size_t m) {
+    return m > 1 ? ctx.chunk_multiplier : ctx.chunk_multiplier_gemv;
+}
+
+static inline size_t kleidiai_chunk_cols(size_t n, size_t m, int nth_total, bool disable_chunking, size_t n_step) {
+    const size_t multiplier = (nth_total == 1 || disable_chunking) ? 1 : std::max<size_t>(1, (size_t) kleidiai_chunk_multiplier(m));
     const size_t divisor = std::max<size_t>(1, (size_t) nth_total * multiplier);
     const size_t chunk_cols = align_up(std::max<size_t>(1, ceil_div_size(n, divisor)), n_step);
     return chunk_cols ? chunk_cols : n_step;
@@ -944,7 +952,7 @@ class tensor_traits : public ggml::cpu::tensor_traits {
 
             ggml_barrier(params->threadpool);
 
-            const size_t chunk_cols = kleidiai_chunk_cols(n, nth, disable_chunking, n_step);
+            const size_t chunk_cols = kleidiai_chunk_cols(n, m, nth, disable_chunking, n_step);
             GGML_ASSERT(chunk_cols <= (size_t) INT_MAX);
 
             int current_col = ggml_threadpool_chunk_add(params->threadpool, (int) chunk_cols);
@@ -1381,7 +1389,7 @@ class tensor_traits : public ggml::cpu::tensor_traits {
         GGML_ASSERT(common_step > 0);
 
         const bool disable_chunking = ggml_is_numa();
-        const size_t chunk_multiplier = std::max(1, ctx.chunk_multiplier);
+        const size_t chunk_multiplier = std::max(1, kleidiai_chunk_multiplier(m));
         const size_t chunk_divisor = (active_threads == 1 || disable_chunking) ? (size_t) active_threads : (size_t) active_threads * chunk_multiplier;
         size_t chunk_cols = align_up(std::max<size_t>(1, ceil_div_size(n, chunk_divisor)), common_step);
         if (chunk_cols == 0) {
