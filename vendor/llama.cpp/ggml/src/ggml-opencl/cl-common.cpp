@@ -10,7 +10,7 @@
 #include <stdexcept>
 
 std::string read_file(const std::string &path) {
-    std::ifstream ifs(path);
+    std::ifstream ifs(path, std::ios::binary);
     if (!ifs) {
         return "";
     }
@@ -185,7 +185,7 @@ cl_program build_program_from_source_cached_ex(ggml_backend_opencl_context * bac
     return p;
 }
 
-cl_program build_program_from_binary(cl_context ctx, cl_device_id dev, const char* program_buffer, const std::string &compile_opts, size_t bin_size) {
+cl_program build_program_from_binary(cl_context ctx, cl_device_id dev, const char* program_buffer, const std::string &compile_opts, size_t bin_size, bool fatal) {
     cl_program p;
     char *program_log;
     size_t log_size;
@@ -193,12 +193,19 @@ cl_program build_program_from_binary(cl_context ctx, cl_device_id dev, const cha
 
     p = clCreateProgramWithBinary(ctx, 1, &dev, &bin_size, (const unsigned char**)&program_buffer, NULL, &err);
     if(err < 0) {
+        if (!fatal) {
+            return nullptr;
+        }
         GGML_LOG_ERROR("OpenCL error creating program from binary");
         throw std::runtime_error("OpenCL could not create a program from its binary");
     }
 
     err = clBuildProgram(p, 0, NULL, compile_opts.c_str(), NULL, NULL);
     if(err < 0) {
+        if (!fatal) {
+            CL_CHECK(clReleaseProgram(p));
+            return nullptr;
+        }
         clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_size);
         program_log = (char*) malloc(log_size + 1);
         program_log[log_size] = '\0';
@@ -401,6 +408,12 @@ bool use_adreno_kernels(const ggml_backend_opencl_context *backend_ctx, const gg
         (backend_ctx->adreno_gen == ADRENO_GPU_GEN::X2E || backend_ctx->adreno_gen == ADRENO_GPU_GEN::A8X);
     if (k_floor_256 && threshold_ne0 > 256) {
         threshold_ne0 = 256;
+    }
+    // X2-90: admit a long-K q4_0 weight from 256 rows (Qwen4's 260 x 8192 hc_*_down_inject),
+    // so prefill takes the dp4a GEMM instead of the generic one.
+    if (backend_ctx->adreno_gen == ADRENO_GPU_GEN::X2E && tensor->type == GGML_TYPE_Q4_0 &&
+        tensor->ne[0] >= 8192 && threshold_ne1 > 256) {
+        threshold_ne1 = 256;
     }
     bool threashold_ok = tensor->ne[0] >= threshold_ne0 && tensor->ne[1] >= threshold_ne1 &&
             tensor->ne[2] == 1 && tensor->ne[3] == 1;
@@ -963,6 +976,7 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
     load_cl_kernels_optional(backend_ctx, GGML_OP_IM2COL, ggml_cl_load_kernels_im2col);
     load_cl_kernels_optional(backend_ctx, GGML_OP_IM2COL_3D, ggml_cl_load_kernels_im2col_3d);
     load_cl_kernels_optional(backend_ctx, GGML_OP_COL2IM_1D, ggml_cl_load_kernels_col2im_1d);
+    load_cl_kernels_optional(backend_ctx, GGML_OP_POOL_1D, ggml_cl_load_kernels_pool_1d);
     load_cl_kernels_optional(backend_ctx, GGML_OP_POOL_2D, ggml_cl_load_kernels_pool_2d);
     ggml_cl_load_kernels_mul_mat(backend_ctx);
     ggml_cl_load_kernels_mul(backend_ctx);

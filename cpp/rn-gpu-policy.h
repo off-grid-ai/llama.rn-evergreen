@@ -64,7 +64,7 @@ inline std::string npu_hybrid_refusal(const char * arch, bool hmx_off, bool hvx_
 // What the app shows about the NPU for an HMX mode ("off", "fp16", "w8a8") and the backend's off note.
 inline std::string npu_note_for(const char * hmx_mode, const char * off_note) {
     if (hmx_mode != nullptr && std::strcmp(hmx_mode, "w8a8") == 0) {
-        return "NPU uses its matrix unit in 8-bit mode (this chip's HMX has no FP16)";
+        return "NPU uses its matrix unit in 8-bit mode";
     }
     if (hmx_mode == nullptr || std::strcmp(hmx_mode, "off") == 0) {
         return off_note != nullptr ? off_note : "";

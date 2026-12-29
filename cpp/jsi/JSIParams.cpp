@@ -11,6 +11,7 @@
 #include <list>
 #include <thread>
 #include <fstream>
+#include <cstdint>
 #include <vector>
 #include <utility>
 #include <stdexcept>
@@ -37,22 +38,6 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
     static void set_best_cores(common_cpu_params & params, int n_threads) {
         const int max_threads = (int) std::thread::hardware_concurrency();
 
-        int default_n_threads = 0;
-#if defined(GGML_USE_HEXAGON)
-        default_n_threads = 6;
-        if (max_threads > 0) {
-            default_n_threads = int_min(default_n_threads, max_threads);
-        }
-#else
-        default_n_threads = max_threads == 4 ? 2 : int_min(4, max_threads);
-#endif
-
-        const int target_threads = (max_threads > 0 && n_threads > 0)
-            ? int_min(n_threads, max_threads)
-            : default_n_threads;
-
-        params.n_threads = target_threads;
-
         std::vector<std::pair<int, int>> cores;
         for (int i = 0; i < max_threads; ++i) {
             std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(i) + "/cpufreq/cpuinfo_max_freq");
@@ -61,8 +46,37 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
                 cores.emplace_back(freq, i);
             }
         }
-
         std::sort(cores.rbegin(), cores.rend());
+
+        int default_n_threads = 0;
+#if defined(GGML_USE_HEXAGON)
+        default_n_threads = 6;
+        if (max_threads > 0) {
+            default_n_threads = int_min(default_n_threads, max_threads);
+        }
+#else
+        // One thread per fast core: every core clocked at 75% or more of the fastest, 4 to 6 of them. Threads on the
+        // slow cores hold the others at each barrier. Pixel 11 Pro XL (Tensor G6: 2 x 2.65, 4 x 3.38, 1 x 4.11 GHz),
+        // Gemma 4 E2B prompt read: 4 threads 529 tok/s, 5 threads 573 (Test Lab, 28 Dec 2026). Dimensity 9300 and
+        // Tensor G4 keep 4.
+        default_n_threads = max_threads == 4 ? 2 : int_min(4, max_threads);
+        if (max_threads > 4 && !cores.empty()) {
+            int fast = 0;
+            for (const auto & c : cores) {
+                if ((int64_t) c.first * 4 >= (int64_t) cores.front().first * 3) {
+                    fast++;
+                }
+            }
+            default_n_threads = int_min(int_min(fast > 4 ? fast : 4, 6), max_threads);
+        }
+#endif
+
+        const int target_threads = (max_threads > 0 && n_threads > 0)
+            ? int_min(n_threads, max_threads)
+            : default_n_threads;
+
+        params.n_threads = target_threads;
+
         std::fill(std::begin(params.cpumask), std::end(params.cpumask), false);
 
         for (int i = 0; i < target_threads && i < (int) cores.size(); ++i) {

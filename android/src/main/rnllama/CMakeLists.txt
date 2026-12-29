@@ -140,6 +140,35 @@ function(rnllama_add_vulkan)
     add_subdirectory(${RNLLAMA_LLAMA_CPP_DIR}/ggml/src/ggml-vulkan ${CMAKE_CURRENT_BINARY_DIR}/ggml-vulkan EXCLUDE_FROM_ALL)
 endfunction()
 
+# Arm's KleidiAI matmul kernels for the ARM CPU path, as ggml builds them with GGML_CPU_KLEIDIAI. Pixel 11 Pro XL,
+# Gemma 4 E2B prompt read on 5 fast cores: 573 tok/s without, 662 with (Test Lab, 28 Dec 2026). The kernels check the
+# core's features at run time, so every dotprod variant links them. Pinned release, checked by MD5; point
+# FETCHCONTENT_SOURCE_DIR_KLEIDIAI at an unpacked copy to build offline.
+option(RNLLAMA_KLEIDIAI "Link KleidiAI matmul kernels into the arm dotprod variants" ON)
+if (RNLLAMA_KLEIDIAI AND ANDROID_ABI STREQUAL "arm64-v8a")
+    cmake_minimum_required(VERSION 3.16)
+    include(FetchContent)
+    set(KLEIDIAI_COMMIT_TAG "v1.32.0")
+    FetchContent_Declare(kleidiai
+        URL https://github.com/ARM-software/kleidiai/releases/download/${KLEIDIAI_COMMIT_TAG}/kleidiai-${KLEIDIAI_COMMIT_TAG}-src.tar.gz
+        URL_HASH MD5=05f1953428ffe8e8c7f585dc6d508887
+    )
+    set(KLEIDIAI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(KLEIDIAI_BUILD_BENCHMARK OFF CACHE BOOL "" FORCE)
+    FetchContent_GetProperties(kleidiai SOURCE_DIR KLEIDIAI_SRC BINARY_DIR KLEIDIAI_BIN POPULATED KLEIDIAI_POPULATED)
+    if (NOT KLEIDIAI_POPULATED)
+        FetchContent_Populate(kleidiai)
+        FetchContent_GetProperties(kleidiai SOURCE_DIR KLEIDIAI_SRC BINARY_DIR KLEIDIAI_BIN)
+    endif()
+    add_subdirectory(${RNLLAMA_LLAMA_CPP_DIR}/ggml/src/ggml-cpu/kleidiai ${CMAKE_CURRENT_BINARY_DIR}/kleidiai-wrapper EXCLUDE_FROM_ALL)
+    set_target_properties(kleidiai PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    set(RNLLAMA_KLEIDIAI_SOURCES
+        ${RNLLAMA_LLAMA_CPP_DIR}/ggml/src/ggml-cpu/kleidiai/kleidiai.cpp
+        ${RNLLAMA_LLAMA_CPP_DIR}/ggml/src/ggml-cpu/kleidiai/kernels.cpp
+    )
+    set(RNLLAMA_KLEIDIAI_READY ON)
+endif()
+
 function(build_rnllama_library target_name arch cpu_flags)
     rnllama_variant_enabled(${target_name} VARIANT_ENABLED)
     if (NOT VARIANT_ENABLED)
@@ -178,6 +207,13 @@ function(build_rnllama_library target_name arch cpu_flags)
         target_compile_options(${variant_objects} PRIVATE -DGGML_CPU_GENERIC)
     endif ()
 
+    if (RNLLAMA_KLEIDIAI_READY AND ${arch} STREQUAL "arm" AND ${target_name} MATCHES "_dotprod")
+        target_sources(${variant_objects} PRIVATE ${RNLLAMA_KLEIDIAI_SOURCES})
+        target_compile_options(${variant_objects} PRIVATE -DGGML_USE_CPU_KLEIDIAI)
+        target_link_libraries(${variant_objects} PRIVATE kleidiai)
+        set(variant_kleidiai ON)
+    endif ()
+
     # Build as shared library for prebuilt distribution
     add_library(
         ${target_name}
@@ -188,6 +224,9 @@ function(build_rnllama_library target_name arch cpu_flags)
     set_target_properties(${target_name} PROPERTIES LINKER_LANGUAGE CXX)
 
     target_link_libraries(${target_name} PRIVATE ${LOG_LIB} android ${RNLLAMA_VIDEO_LIBS})
+    if (variant_kleidiai)
+        target_link_libraries(${target_name} PRIVATE kleidiai)
+    endif ()
 
     # Hexagon backend support
     # Note: Hexagon requires building DSP libraries with Hexagon SDK toolchain

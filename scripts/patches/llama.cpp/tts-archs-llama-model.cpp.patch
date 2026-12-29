@@ -9,7 +9,7 @@ Also carries OGAI-E NVQ2 (see the nvq2-*.patch set): an NVQ2 expert weight's .sc
 codebooks, so create_tensor accepts that one non-F32 scale.
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -255,6 +255,10 @@
+@@ -256,6 +256,10 @@
              return new llama_model_nemotron_h(params);
          case LLM_ARCH_NEMOTRON_H_MOE:
              return new llama_model_nemotron_h_moe(params);
@@ -20,18 +20,7 @@ codebooks, so create_tensor accepts that one non-F32 scale.
          case LLM_ARCH_METIS16:
              return new llama_model_metis16(params);
          case LLM_ARCH_EXAONE:
-@@ -2610,8 +2614,8 @@
-             hparams, &pimpl->cpu_buft_list, pimpl->dev_input.buft_list, pimpl->dev_output.buft_list, buft_list_layer,
-             tn_s, {ne[0], ne[1], ne[2], ne[3]}, scale_flags);
-         if (t != nullptr && s != nullptr) {
--            if (s->type != GGML_TYPE_F32) {
--                throw std::runtime_error(format("scale tensor %s must be F32", s->name));
-+            if (s->type != GGML_TYPE_F32 && !(strcmp(suffix, "scale") == 0 && ggml_nvq2_books_ok(t, s))) {
-+                throw std::runtime_error(format("scale tensor %s must be F32 (or the int8 codebooks of an NVQ2 weight)", s->name));
-             }
-             if (strcmp(suffix, "input_scale") == 0 && !ggml_is_scalar(s) &&
-                     !(op == GGML_OP_MUL_MAT_ID && ggml_is_vector(s) && s->ne[0] == t->ne[2])) {
-@@ -2831,7 +2835,8 @@
+@@ -2843,7 +2847,8 @@
                  arch == LLM_ARCH_CLOVER_MOE ||
                  arch == LLM_ARCH_ZONOS3 ||
                  arch == LLM_ARCH_NEMOTRON_H ||
@@ -41,7 +30,7 @@ codebooks, so create_tensor accepts that one non-F32 scale.
              LLAMA_LOG_INFO("%s: ssm_d_conv            = %u\n",     __func__, hparams.ssm_d_conv);
              LLAMA_LOG_INFO("%s: ssm_d_inner           = %u\n",     __func__, hparams.ssm_d_inner);
              LLAMA_LOG_INFO("%s: ssm_d_state           = %u\n",     __func__, hparams.ssm_d_state);
-@@ -3427,6 +3432,7 @@
+@@ -3445,6 +3450,7 @@
      switch (model->arch) {
          // these models do not use RoPE
          case LLM_ARCH_CLIP:
@@ -49,7 +38,7 @@ codebooks, so create_tensor accepts that one non-F32 scale.
          case LLM_ARCH_GPT2:
          case LLM_ARCH_GPTJ:
          case LLM_ARCH_MPT:
-@@ -3524,6 +3530,7 @@
+@@ -3543,6 +3549,7 @@
  
          // the pairs of head values are offset by n_rot/2
          case LLM_ARCH_FALCON:
@@ -57,7 +46,7 @@ codebooks, so create_tensor accepts that one non-F32 scale.
          case LLM_ARCH_FALCON_H1:
          case LLM_ARCH_GROK:
          case LLM_ARCH_DBRX:
-@@ -3687,6 +3694,12 @@
+@@ -3706,6 +3713,12 @@
          case LLAMA_MODEL_META_KEY_SAMPLING_MIROSTAT:        return "general.sampling.mirostat";
          case LLAMA_MODEL_META_KEY_SAMPLING_MIROSTAT_TAU:    return "general.sampling.mirostat_tau";
          case LLAMA_MODEL_META_KEY_SAMPLING_MIROSTAT_ETA:    return "general.sampling.mirostat_eta";
