@@ -1,0 +1,152 @@
+name: Publish engine packs
+
+# Builds, signs and uploads the Android engine packs of a version that is already
+# released. It publishes nothing to npm and changes no branch, tag or release.
+# A dry run does everything except the upload, and is the default.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Released version, e.g. 0.13.0-b13705.16
+        required: true
+        type: string
+      dry_run:
+        description: Build and sign, upload nothing
+        required: false
+        default: true
+        type: boolean
+
+# The nightly writes the same manifest.
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+  # Same as nightly.yml: the app's exact React Native version and NDK.
+  ENGINE_PACK_REACT_NATIVE: '0.83.1'
+  ENGINE_PACK_NDK: '27.1.12297006'
+  ENGINE_PACK_PUBLIC_URL: https://mobile-runtime.getoffgridai.co
+
+jobs:
+  engine-packs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the version
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-b[0-9]+(\.[0-9]+)?$ ]] || {
+            echo "::error::Not a version: write it like 0.13.0-b13705.16"; exit 1; }
+
+      - name: Maximize build space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Checkout the released version
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+
+      # A phone takes a pack only when its bridge equals the one the app's package
+      # states. A package that states an old one would refuse its own packs.
+      - name: Download the release and check what it states
+        id: release
+        run: |
+          mkdir -p "$RUNNER_TEMP/release/package"
+          gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/release" \
+            -p "ogai-llama.rn-$VERSION.tgz" -p llama-rn-android-jni-libs.tar.gz
+          tar -xzf "$RUNNER_TEMP/release/ogai-llama.rn-$VERSION.tgz" -C "$RUNNER_TEMP/release"
+          node <<'JS'
+          const fs = require('fs')
+          const { bridgeHash } = require(`${process.env.GITHUB_WORKSPACE}/scripts/engine-pack.js`)
+          const root = `${process.env.RUNNER_TEMP}/release/package`
+          const { version, offgrid } = JSON.parse(fs.readFileSync(`${root}/package.json`, 'utf8'))
+          const fail = (text) => { console.log(`::error::${text}`); process.exit(1) }
+          if (version !== process.env.VERSION) fail(`The release holds version ${version}`)
+          const [tag, released] = [bridgeHash(), bridgeHash(root)]
+          if (tag !== released) fail('The tag and the released package have different bridges')
+          if (offgrid.engineBridge !== released)
+            fail(`The package states bridge ${offgrid.engineBridge} but its source is ${released}: phones would refuse these packs. Release a version that states the right one.`)
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `llama_cpp=${offgrid.llamaCpp}\n`)
+          JS
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Refuse to replace newer packs
+        run: |
+          curl -fsS --retry 3 "$ENGINE_PACK_PUBLIC_URL/android/manifest.json" -o "$RUNNER_TEMP/live.json"
+          node <<'JS'
+          const live = require(`${process.env.RUNNER_TEMP}/live.json`).version
+          const parts = (v) => v.match(/^(\d+)\.(\d+)\.(\d+)-b(\d+)(?:\.(\d+))?$/).slice(1).map((n) => Number(n ?? 0))
+          const [now, next] = [parts(live), parts(process.env.VERSION)]
+          const at = next.findIndex((n, i) => n !== now[i])
+          console.log(`Live: ${live}`)
+          if (at !== -1 && next[at] < now[at]) { console.log(`::error::${live} is live and newer`); process.exit(1) }
+          JS
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '17'
+
+      - name: Install NDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ENGINE_PACK_NDK" >/dev/null
+
+      # A throwaway app on the app's React Native compiles the JNI wrapper
+      # exactly as the app's own Gradle build would, around the released libraries.
+      - name: Build the host app
+        run: |
+          cd "$RUNNER_TEMP"
+          npx --yes @react-native-community/cli@latest init EnginePackHost \
+            --version "$ENGINE_PACK_REACT_NATIVE" --skip-git-init --install-pods false --pm npm
+          cd EnginePackHost
+          npm install --ignore-scripts "$RUNNER_TEMP/release/ogai-llama.rn-$VERSION.tgz"
+          tar -xzf "$RUNNER_TEMP/release/llama-rn-android-jni-libs.tar.gz" -C node_modules/@ogai/llama.rn
+          cd android
+          echo "ndkVersion=$ENGINE_PACK_NDK" >> gradle.properties
+          sed -i "s/ndkVersion = \".*\"/ndkVersion = \"$ENGINE_PACK_NDK\"/" build.gradle
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,x86_64 --no-daemon
+
+      - name: Make engine packs
+        run: |
+          APK=$(ls "$RUNNER_TEMP"/EnginePackHost/android/app/build/outputs/apk/release/*.apk | head -1)
+          mkdir -p "$RUNNER_TEMP/apk" dist
+          unzip -q "$APK" 'lib/*' 'assets/ggml-hexagon/*' -d "$RUNNER_TEMP/apk"
+          node scripts/engine-pack.js pack arm64-v8a "$RUNNER_TEMP/apk/lib/arm64-v8a" "$RUNNER_TEMP/apk/assets/ggml-hexagon" --out dist
+          node scripts/engine-pack.js pack x86_64 "$RUNNER_TEMP/apk/lib/x86_64" --out dist
+
+      - name: Sign the engine manifest
+        run: |
+          node scripts/engine-pack.js manifest --out dist \
+            --version "$VERSION" --llama-cpp "$LLAMA_CPP" --react-native "$ENGINE_PACK_REACT_NATIVE" \
+            --base-url "$ENGINE_PACK_PUBLIC_URL/android/$VERSION"
+          node scripts/engine-pack.js sign dist/manifest.json
+          node scripts/engine-pack.js verify dist/manifest.json install/engine-signing-public-key.pem
+          cat dist/manifest.json
+        env:
+          LLAMA_CPP: ${{ steps.release.outputs.llama_cpp }}
+          ENGINE_SIGNING_PRIVATE_KEY: ${{ secrets.ENGINE_SIGNING_PRIVATE_KEY }}
+
+      - name: Keep the packs with this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-packs
+          path: dist/
+          retention-days: 3
+
+      - name: Upload engine packs to R2
+        if: ${{ !inputs.dry_run }}
+        run: node scripts/engine-pack.js upload dist android "$VERSION"
+        env:
+          R2_ENDPOINT: https://0693da34a224264a4ec10f07fc8336ae.r2.cloudflarestorage.com
+          R2_BUCKET: offgrid-mobile-engine-packs
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
