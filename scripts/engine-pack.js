@@ -5,6 +5,7 @@
 // Format: README.md, "Android engine packs".
 //
 //   engine-pack.js bridge
+//   engine-pack.js stamp [package-folder]       (writes that bridge into its package.json)
 //   engine-pack.js pack <abi> <libDir> [htpDir] --out <dir>
 //   engine-pack.js manifest --out <dir> --version <v> --llama-cpp <bNNNNN> --react-native <v> --base-url <url>
 //   engine-pack.js sign <manifest>               (ENGINE_SIGNING_PRIVATE_KEY: base64 PKCS#8 DER)
@@ -62,6 +63,16 @@ function bridgeHash(root = packageRoot) {
     hash.update('\0')
   })
   return hash.digest('hex')
+}
+
+// Phones take a pack only when its bridge equals the one their app's package.json states, so that number is always
+// worked out from the code beside it. 0.13.0-b13705.6 to .15 went out stating the one from .3.
+function stampBridge(root = packageRoot) {
+  const file = path.join(root, 'package.json')
+  const pkg = JSON.parse(fs.readFileSync(file, 'utf8'))
+  pkg.offgrid = { ...pkg.offgrid, engineBridge: bridgeHash(root) }
+  fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`)
+  return pkg.offgrid.engineBridge
 }
 
 function describeFile(root, rel) {
@@ -269,6 +280,9 @@ function main(argv) {
     case 'bridge':
       console.log(bridgeHash())
       return
+    case 'stamp':
+      console.log(stampBridge(args[0] && path.resolve(args[0])))
+      return
     case 'pack': {
       const positional = args.slice(0, args.indexOf('--out'))
       const [abi, libDir, htpDir] = positional
@@ -326,7 +340,7 @@ function main(argv) {
   }
 }
 
-module.exports = { bridgeHash, pack, buildManifest, sign, verify }
+module.exports = { bridgeHash, stampBridge, pack, buildManifest, sign, verify }
 
 if (require.main === module) {
   Promise.resolve()

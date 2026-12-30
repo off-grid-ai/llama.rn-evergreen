@@ -2,13 +2,15 @@
 // Fails when the npm package in a folder would ship broken: an entry point in package.json (main, module, types,
 // react-native, and app.plugin.js) that is not in the pack, a lib/ build target missing, or a relative require() in a
 // shipped install script that points at a file the pack leaves out. 0.13.0-b13705.12 shipped without
-// install/download.js and .13 without lib/, and both passed every other check.
+// install/download.js and .13 without lib/, and both passed every other check. It also fails when the bridge the package
+// states is not the one of the code in it: phones would then refuse its engine packs.
 //
 //   node scripts/check-pack.js [package-folder]   (default: the current folder)
 
 const fs = require('fs')
 const path = require('path')
 const { execFileSync } = require('child_process')
+const { bridgeHash } = require('./engine-pack')
 
 const dir = path.resolve(process.argv[2] || '.')
 const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
@@ -52,6 +54,10 @@ const REQUIRE = /require\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g
       if (!resolves(target)) problems.push(`${file} requires ${request}, which the pack leaves out`)
     })
   })
+
+const bridge = bridgeHash(dir)
+if (pkg.offgrid?.engineBridge !== bridge)
+  problems.push(`package.json states bridge ${pkg.offgrid?.engineBridge}, its code is ${bridge}: run node scripts/engine-pack.js stamp`)
 
 if (problems.length > 0) {
   console.error(`${pkg.name}@${pkg.version} would ship broken:\n- ${problems.join('\n- ')}`)

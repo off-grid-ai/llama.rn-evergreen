@@ -5,6 +5,7 @@ const path = require('path')
 
 const {
   bridgeHash,
+  stampBridge,
   pack,
   buildManifest,
   sign,
@@ -25,6 +26,23 @@ function sha256(data) {
 }
 
 describe('engine pack', () => {
+  it('is taken by the app it was built for: the package states the bridge of its own code', () => {
+    expect(require('../../package.json').offgrid.engineBridge).toBe(bridgeHash())
+  })
+
+  it('stamps the bridge of the code beside the package.json, and leaves the rest of it alone', () => {
+    const root = tempDir()
+    fs.mkdirSync(path.join(root, 'src'))
+    fs.writeFileSync(path.join(root, 'src/index.ts'), 'export const a = 1')
+    const states = () => JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
+    fs.writeFileSync(
+      path.join(root, 'package.json'),
+      JSON.stringify({ version: '1.0.0', offgrid: { llamaCpp: 'b1', engineBridge: 'old' } }),
+    )
+    stampBridge(root)
+    expect(states()).toEqual({ version: '1.0.0', offgrid: { llamaCpp: 'b1', engineBridge: bridgeHash(root) } })
+  })
+
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519')
   const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' })
   const publicPem = publicKey.export({ type: 'spki', format: 'pem' })
